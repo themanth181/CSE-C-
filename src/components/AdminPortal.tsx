@@ -6,6 +6,7 @@ import {
   EyeOff,
   FileText,
   GraduationCap,
+  HardDrive,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -13,6 +14,7 @@ import {
   Plus,
   Search,
   Trash2,
+  Upload,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -24,6 +26,7 @@ import {
   deleteClassFile,
   deleteFacultyAccount,
   deleteMessage,
+  saveDriveFileMetadata,
   subscribeAllFiles,
   subscribeAuditLogs,
   subscribeFaculty,
@@ -31,6 +34,19 @@ import {
   subscribeStudents,
   updateFacultyAccount,
 } from '../lib/db';
+import {
+  connectGoogleDrive,
+  deleteGoogleDriveFile,
+  disconnectGoogleDrive,
+  DriveAuthError,
+  extractDriveFileId,
+  fetchDriveAccountAndQuota,
+  getDriveAccessToken,
+  initGoogleDriveAuth,
+  isGoogleDriveUrl,
+  uploadFileToGoogleDrive,
+  type DriveConnectionState,
+} from '../lib/googleDrive';
 import {
   formatBytes,
   formatShortDate,
@@ -41,16 +57,40 @@ import {
   type FacultyRecord,
   type SessionState,
   type StudentRecord,
+  type TargetBatch,
 } from '../lib/types';
 import { categoryLabel, FileTypeIcon } from './FileIcon';
 import { FilePreviewModal } from './FilePreviewModal';
+import { GoogleDriveConnectCard, GoogleSignInButton } from './GoogleDriveConnectCard';
 
 interface AdminPortalProps {
   session: SessionState;
   onLogout: () => void;
 }
 
-type AdminSection = 'overview' | 'faculty' | 'files' | 'chat' | 'students' | 'logs';
+type AdminSection = 'overview' | 'faculty' | 'files' | 'chat' | 'students' | 'storage' | 'logs';
+
+const FIRESTORE_FREE_LIMIT_BYTES = 1024 * 1024 * 1024; // 1 GiB Firebase Firestore free tier
+
+function formatStorageBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function estimateJsonBytes(records: unknown[]): number {
+  let total = 0;
+  for (const r of records) {
+    try {
+      total += new TextEncoder().encode(JSON.stringify(r)).length + 128;
+    } catch {
+      total += 512;
+    }
+  }
+  return total;
+}
 
 export function AdminPortal({ session, onLogout }: AdminPortalProps) {
   const [section, setSection] = useState<AdminSection>('overview');
@@ -84,6 +124,23 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const [clearingLogs, setClearingLogs] = useState(false);
 
+  // Admin Google Drive state (token kept strictly in memory)
+  const [driveConn, setDriveConn] = useState<DriveConnectionState | null>(null);
+  const [driveConnecting, setDriveConnecting] = useState(false);
+  const [driveRefreshing, setDriveRefreshing] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+
+  // Admin Upload to My Drive modal
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadName, setUploadName] = useState('');
+  const [uploadSubject, setUploadSubject] = useState('Core CSE');
+  const [uploadNote, setUploadNote] = useState('');
+  const [uploadBatch, setUploadBatch] = useState<TargetBatch>('ALL');
+  const [uploadForward, setUploadForward] = useState(true);
+  const [uploadingDrive, setUploadingDrive] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+
   const showToast = (text: string) => {
     setToast(text);
     setTimeout(() => setToast((curr) => (curr === text ? null : curr)), 4500);
@@ -99,14 +156,128 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
     const u3 = subscribeMessages(setMessages, onErr('messages'));
     const u4 = subscribeStudents(setStudents, onErr('students'));
     const u5 = subscribeAuditLogs(setLogs, onErr('activity logs'));
+    const unsubDrive = initGoogleDriveAuth(
+      (_user, token, existing) => {
+        if (existing) {
+          setDriveConn(existing);
+        } else {
+          void fetchDriveAccountAndQuota(token)
+            .then(setDriveConn)
+            .catch(() => setDriveConn(null));
+        }
+      },
+      () => setDriveConn(null),
+    );
     return () => {
       u1();
       u2();
       u3();
       u4();
       u5();
+      unsubDrive();
     };
   }, []);
+
+  const handleConnectDrive = async () => {
+    setDriveConnecting(true);
+    setDriveError(null);
+    try {
+      const { connection } = await connectGoogleDrive();
+      setDriveConn(connection);
+      showToast(`Connected Admin Google Drive (${connection.account.email}).`);
+    } catch (err) {
+      setDriveError(
+        err instanceof Error
+          ? err.message
+          : 'Could not connect Google Drive. Please allow pop-ups and try again.',
+      );
+    } finally {
+      setDriveConnecting(false);
+    }
+  };
+
+  const handleDisconnectDrive = async () => {
+    await disconnectGoogleDrive();
+    setDriveConn(null);
+    setDriveError(null);
+    showToast('Disconnected Google Drive.');
+  };
+
+  const handleRefreshDrive = async () => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConn(null);
+      return;
+    }
+    setDriveRefreshing(true);
+    setDriveError(null);
+    try {
+      const updated = await fetchDriveAccountAndQuota(token);
+      setDriveConn(updated);
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        setDriveConn(null);
+        setDriveError(err.message);
+      } else {
+        setDriveError(err instanceof Error ? err.message : 'Unable to refresh Drive storage.');
+      }
+    } finally {
+      setDriveRefreshing(false);
+    }
+  };
+
+  const handleAdminDriveUpload = async (e: FormEvent) => {
+    e.preventDefault();
+    setUploadError('');
+    const token = getDriveAccessToken();
+    if (!token) {
+      setUploadError('Connect your Google Drive account first using Sign in with Google.');
+      return;
+    }
+    if (!uploadFile) {
+      setUploadError('Choose a file to upload.');
+      return;
+    }
+    setUploadingDrive(true);
+    try {
+      const finalName = uploadName.trim() || uploadFile.name;
+      const uploaded = await uploadFileToGoogleDrive({
+        accessToken: token,
+        file: uploadFile,
+        fileName: finalName,
+      });
+      const result = await saveDriveFileMetadata({
+        fileName: finalName,
+        sizeBytes: uploaded.sizeBytes,
+        mimeType: uploaded.mimeType,
+        viewUrl: uploaded.viewUrl,
+        subject: uploadSubject.trim() || 'Core CSE',
+        description: uploadNote,
+        actorRole: 'admin',
+        facultyId: session.userId,
+        facultyName: session.displayName,
+        forwardedToStudents: uploadForward,
+        forwardNote: uploadNote,
+        targetBatch: uploadBatch,
+        existingFiles: files,
+      });
+      void fetchDriveAccountAndQuota(token).then(setDriveConn).catch(() => undefined);
+      setUploadOpen(false);
+      setUploadFile(null);
+      setUploadName('');
+      setUploadNote('');
+      showToast(
+        result.isDuplicate
+          ? `Uploaded as duplicate "${result.fileName}" in your Drive.`
+          : `Uploaded "${result.fileName}" to your Google Drive.`,
+      );
+    } catch (err) {
+      if (err instanceof DriveAuthError) setDriveConn(null);
+      setUploadError(err instanceof Error ? err.message : 'Upload to Google Drive failed.');
+    } finally {
+      setUploadingDrive(false);
+    }
+  };
 
   const openAddFaculty = () => {
     setEditingFaculty(null);
@@ -227,14 +398,31 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
 
   const handleConfirmDeleteFile = async () => {
     if (!deletingFile) return;
-    await deleteClassFile({
-      file: deletingFile,
-      actorRole: 'admin',
-      actorId: session.userId,
-      actorName: session.displayName,
-    });
-    showToast(`Deleted "${deletingFile.fileName}".`);
-    setDeletingFile(null);
+    try {
+      let suffix = '';
+      const token = getDriveAccessToken();
+      const driveId =
+        deletingFile.storageMode === 'external' ? extractDriveFileId(deletingFile.externalUrl) : null;
+      if (token && driveId) {
+        const res = await deleteGoogleDriveFile(token, driveId);
+        suffix =
+          res === 'deleted'
+            ? ' (also removed from Google Drive)'
+            : ' (removed from portal)';
+        void fetchDriveAccountAndQuota(token).then(setDriveConn).catch(() => undefined);
+      }
+      await deleteClassFile({
+        file: deletingFile,
+        actorRole: 'admin',
+        actorId: session.userId,
+        actorName: session.displayName,
+      });
+      showToast(`Deleted "${deletingFile.fileName}"${suffix}.`);
+      setDeletingFile(null);
+    } catch (err) {
+      if (err instanceof DriveAuthError) setDriveConn(null);
+      showToast(err instanceof Error ? err.message : 'Unable to delete file.');
+    }
   };
 
   const handleDeleteMsg = async (msg: ClassMessageRecord) => {
@@ -304,12 +492,18 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
     return students.filter((s) => s.rollNo.toLowerCase().includes(q) || s.batch.toLowerCase().includes(q));
   }, [students, searchQuery]);
 
-  const navItems: { id: AdminSection; label: string; icon: typeof LayoutDashboard; count?: number }[] = [
+  const navItems: {
+    id: AdminSection;
+    label: string;
+    icon: typeof LayoutDashboard;
+    count?: number | string;
+  }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'faculty', label: 'Faculty IDs', icon: UserCheck, count: facultyList.length },
     { id: 'files', label: 'All Files', icon: FileText, count: files.length },
     { id: 'chat', label: 'Class Chat', icon: MessageSquare, count: messages.length },
     { id: 'students', label: 'Students', icon: GraduationCap, count: students.length },
+    { id: 'storage', label: 'Storage', icon: HardDrive },
     { id: 'logs', label: 'Activity Log', icon: Activity, count: logs.length },
   ];
 
@@ -325,6 +519,67 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
     () => students.reduce((sum, s) => sum + (s.loginCount || 0), 0),
     [students],
   );
+
+  const storageStats = useMemo(() => {
+    const directFiles = files.filter((f) => f.storageMode !== 'external' && f.sizeBytes > 0);
+    const linkFiles = files.filter((f) => f.storageMode === 'external' || f.sizeBytes <= 0);
+
+    let rawFileBytes = 0;
+    let encodedFileBytes = 0;
+    for (const f of directFiles) {
+      rawFileBytes += f.sizeBytes;
+      // Base64 expands binary data by ~4/3 plus Firestore chunk + metadata doc overhead
+      const base64Bytes = Math.ceil(f.sizeBytes / 3) * 4;
+      const chunkOverhead = (f.chunkCount || 1) * 350 + 650;
+      encodedFileBytes += base64Bytes + chunkOverhead;
+    }
+
+    const linkMetadataBytes = linkFiles.length * 650;
+    const chatBytes = estimateJsonBytes(messages);
+    const accountBytes = estimateJsonBytes(facultyList) + estimateJsonBytes(students);
+    const logBytes = estimateJsonBytes(logs);
+
+    const overheadAndMetaBytes =
+      Math.max(0, encodedFileBytes - rawFileBytes) +
+      linkMetadataBytes +
+      chatBytes +
+      accountBytes +
+      logBytes;
+    const totalUsedBytes =
+      encodedFileBytes + linkMetadataBytes + chatBytes + accountBytes + logBytes;
+    const remainingBytes = Math.max(0, FIRESTORE_FREE_LIMIT_BYTES - totalUsedBytes);
+    const pctUsed = Math.min(100, (totalUsedBytes / FIRESTORE_FREE_LIMIT_BYTES) * 100);
+    const statusLabel =
+      pctUsed >= 90 ? 'Near Limit' : pctUsed >= 70 ? 'Getting Full' : 'Healthy';
+    const barColor =
+      pctUsed >= 90 ? 'bg-red-500' : pctUsed >= 70 ? 'bg-amber-400' : 'bg-sky-400';
+    const statusTone =
+      pctUsed >= 90 ? 'text-red-400' : pctUsed >= 70 ? 'text-amber-400' : 'text-emerald-400';
+
+    const largestFiles = [...directFiles]
+      .sort((a, b) => b.sizeBytes - a.sizeBytes)
+      .slice(0, 8);
+
+    return {
+      limitBytes: FIRESTORE_FREE_LIMIT_BYTES,
+      rawFileBytes,
+      encodedFileBytes,
+      linkMetadataBytes,
+      chatBytes,
+      accountBytes,
+      logBytes,
+      overheadAndMetaBytes,
+      totalUsedBytes,
+      remainingBytes,
+      pctUsed,
+      statusLabel,
+      barColor,
+      statusTone,
+      directFileCount: directFiles.length,
+      linkFileCount: linkFiles.length,
+      largestFiles,
+    };
+  }, [files, messages, facultyList, students, logs]);
 
   return (
     <div className="min-h-screen bg-[#080f1e] text-slate-100 flex flex-col lg:flex-row">
@@ -465,6 +720,56 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                     </p>
                   </div>
                 ))}
+              </div>
+
+              {/* Storage Remaining Summary Card */}
+              <div className="rounded-xl bg-[#0f182a] border border-slate-800 p-5 flex flex-col md:flex-row md:items-center justify-between gap-5">
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-2.5">
+                      <HardDrive className="w-4 h-4 text-sky-400 shrink-0" />
+                      <h2 className="font-display text-sm font-semibold text-white">
+                        Database Storage Left
+                      </h2>
+                      <span className={`text-xs font-medium ${storageStats.statusTone}`}>
+                        {storageStats.statusLabel}
+                      </span>
+                    </div>
+                    <p className="text-xs font-mono-tabular text-slate-300">
+                      <span className="font-semibold text-white">
+                        {formatStorageBytes(storageStats.remainingBytes)}
+                      </span>{' '}
+                      left of 1.00 GB
+                    </p>
+                  </div>
+                  <div className="h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${storageStats.barColor}`}
+                      style={{
+                        width: `${Math.max(storageStats.totalUsedBytes > 0 ? 0.6 : 0, storageStats.pctUsed)}%`,
+                      }}
+                    />
+                  </div>
+                  <p className="mt-2 text-xs text-slate-400 tabular-nums">
+                    {formatStorageBytes(storageStats.totalUsedBytes)} estimated used (
+                    {storageStats.pctUsed < 0.1
+                      ? storageStats.totalUsedBytes > 0
+                        ? '< 0.1%'
+                        : '0%'
+                      : `${storageStats.pctUsed.toFixed(1)}%`}
+                    ) · {storageStats.directFileCount} uploaded{' '}
+                    {storageStats.directFileCount === 1 ? 'file' : 'files'} ·{' '}
+                    {storageStats.linkFileCount} cloud{' '}
+                    {storageStats.linkFileCount === 1 ? 'link' : 'links'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSection('storage')}
+                  className="px-4 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start md:self-center"
+                >
+                  View Breakdown
+                </button>
               </div>
 
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
@@ -663,15 +968,28 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
 
           {section === 'files' && (
             <section className="space-y-5">
-              <div className="relative max-w-md">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search all uploaded class files…"
-                  className="w-full pl-10 pr-4 py-2 text-sm bg-[#0f182a] border border-slate-700 rounded-lg text-slate-100 placeholder-slate-500 outline-none focus:border-sky-400"
-                />
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="relative flex-1 max-w-md">
+                  <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search all uploaded class files…"
+                    className="w-full pl-10 pr-4 py-2 text-sm bg-[#0f182a] border border-slate-700 rounded-lg text-slate-100 placeholder-slate-500 outline-none focus:border-sky-400"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUploadError('');
+                    setUploadOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg cursor-pointer whitespace-nowrap self-start sm:self-auto"
+                >
+                  <Upload className="w-4 h-4" />
+                  Upload to My Drive
+                </button>
               </div>
 
               {filteredFiles.length === 0 ? (
@@ -911,6 +1229,246 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
               </div>
             </section>
           )}
+          {section === 'storage' && (
+            <section className="space-y-6">
+              {/* Admin Google Drive Storage Card */}
+              <div className="space-y-3">
+                <GoogleDriveConnectCard
+                  theme="admin"
+                  connection={driveConn}
+                  connecting={driveConnecting}
+                  refreshing={driveRefreshing}
+                  error={uploadOpen ? null : driveError}
+                  onConnect={handleConnectDrive}
+                  onDisconnect={handleDisconnectDrive}
+                  onRefresh={handleRefreshDrive}
+                  heading="Admin Google Drive Storage"
+                  description="Connect your Google account so Admin uploads go straight to your personal Google Drive (15 GB free) inside the CSE-C Class Files folder."
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUploadError('');
+                      setDriveError(null);
+                      setUploadOpen(true);
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg cursor-pointer"
+                  >
+                    <Upload className="w-4 h-4" />
+                    Upload File to My Drive
+                  </button>
+                </div>
+              </div>
+
+              {/* Primary Remaining Space Card */}
+              <div className="rounded-xl bg-[#0f182a] border border-slate-800 p-6">
+                <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-medium text-sky-400">
+                      Firebase Firestore Free Tier · 1.00 GB Total
+                    </p>
+                    <h2 className="font-display text-3xl md:text-4xl font-semibold text-white mt-1 tabular-nums">
+                      {formatStorageBytes(storageStats.remainingBytes)}{' '}
+                      <span className="text-lg font-normal text-slate-400">remaining</span>
+                    </h2>
+                  </div>
+                  <p className={`text-sm font-semibold ${storageStats.statusTone}`}>
+                    {storageStats.statusLabel} ·{' '}
+                    <span className="font-mono-tabular">
+                      {storageStats.pctUsed < 0.1
+                        ? storageStats.totalUsedBytes > 0
+                          ? '< 0.1%'
+                          : '0%'
+                        : `${storageStats.pctUsed.toFixed(1)}%`}{' '}
+                      used
+                    </span>
+                  </p>
+                </div>
+
+                <div className="mt-5 h-3.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${storageStats.barColor}`}
+                    style={{
+                      width: `${Math.max(storageStats.totalUsedBytes > 0 ? 0.6 : 0, storageStats.pctUsed)}%`,
+                    }}
+                  />
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 font-mono-tabular">
+                  <span>Used: {formatStorageBytes(storageStats.totalUsedBytes)}</span>
+                  <span>Limit: 1.00 GB (1,024 MB)</span>
+                </div>
+
+                <p className="mt-4 pt-4 border-t border-slate-800 text-xs text-slate-400 leading-relaxed">
+                  Live estimate calculated from your stored documents and files (including ~33%
+                  base64 encoding overhead used for direct uploads). Exact billing usage can be
+                  verified anytime in the Firebase Console.
+                </p>
+              </div>
+
+              {/* 4-Column Storage Metrics */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {[
+                  {
+                    label: 'Total Used (Est.)',
+                    value: formatStorageBytes(storageStats.totalUsedBytes),
+                    tone: 'text-white',
+                  },
+                  {
+                    label: 'Uploaded Files (Raw)',
+                    value: formatStorageBytes(storageStats.rawFileBytes),
+                    tone: 'text-sky-400',
+                  },
+                  {
+                    label: 'Base64 & DB Overhead',
+                    value: formatStorageBytes(storageStats.overheadAndMetaBytes),
+                    tone: 'text-amber-400',
+                  },
+                  {
+                    label: 'External Cloud Links',
+                    value: String(storageStats.linkFileCount),
+                    tone: 'text-emerald-400',
+                  },
+                ].map((stat) => (
+                  <div
+                    key={stat.label}
+                    className="rounded-xl bg-[#0f182a] border border-slate-800 p-4"
+                  >
+                    <p className="text-xs text-slate-400">{stat.label}</p>
+                    <p
+                      className={`font-display text-2xl font-semibold mt-1 tabular-nums ${stat.tone}`}
+                    >
+                      {stat.value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+                {/* Breakdown by Collection */}
+                <div className="xl:col-span-5 rounded-xl bg-[#0f182a] border border-slate-800 p-6">
+                  <h2 className="font-display text-base font-semibold text-white mb-4">
+                    Usage Breakdown
+                  </h2>
+                  <div className="space-y-4">
+                    {[
+                      {
+                        label: `Uploaded Files (${storageStats.directFileCount})`,
+                        bytes: storageStats.encodedFileBytes,
+                        color: 'bg-sky-400',
+                      },
+                      {
+                        label: `Cloud Link Records (${storageStats.linkFileCount})`,
+                        bytes: storageStats.linkMetadataBytes,
+                        color: 'bg-emerald-400',
+                      },
+                      {
+                        label: `Class Chat Messages (${messages.length})`,
+                        bytes: storageStats.chatBytes,
+                        color: 'bg-indigo-400',
+                      },
+                      {
+                        label: `Faculty & Student Records (${facultyList.length + students.length})`,
+                        bytes: storageStats.accountBytes,
+                        color: 'bg-teal-400',
+                      },
+                      {
+                        label: `Activity Logs (${logs.length})`,
+                        bytes: storageStats.logBytes,
+                        color: 'bg-amber-400',
+                      },
+                    ].map((row) => {
+                      const pct =
+                        storageStats.totalUsedBytes > 0
+                          ? (row.bytes / storageStats.totalUsedBytes) * 100
+                          : 0;
+                      return (
+                        <div key={row.label}>
+                          <div className="flex items-center justify-between text-xs mb-1.5 gap-2">
+                            <span className="text-slate-200 font-medium truncate">{row.label}</span>
+                            <span className="font-mono-tabular text-slate-400 whitespace-nowrap shrink-0">
+                              {formatStorageBytes(row.bytes)}
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${row.color}`}
+                              style={{ width: `${row.bytes > 0 ? Math.max(1.5, pct) : 0}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <p className="mt-5 pt-4 border-t border-slate-800 text-xs text-slate-400 leading-relaxed">
+                    Tip: For large videos or PDFs over 6 MB, use{' '}
+                    <span className="text-slate-200 font-medium">Share Cloud Link</span> (e.g.
+                    Google Drive 15 GB free) so database space stays available for class records.
+                  </p>
+                </div>
+
+                {/* Largest Files */}
+                <div className="xl:col-span-7 rounded-xl bg-[#0f182a] border border-slate-800 p-6">
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="font-display text-base font-semibold text-white">
+                      Largest Stored Files
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setSection('files')}
+                      className="text-xs font-medium text-sky-400 hover:text-sky-300 cursor-pointer"
+                    >
+                      All files
+                    </button>
+                  </div>
+
+                  {storageStats.largestFiles.length === 0 ? (
+                    <p className="py-8 text-center text-sm text-slate-400">
+                      No direct files stored in the database yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-800/80">
+                      {storageStats.largestFiles.map((file) => {
+                        const estDbSize =
+                          Math.ceil(file.sizeBytes / 3) * 4 + (file.chunkCount || 1) * 350 + 650;
+                        return (
+                          <div
+                            key={file.fileId}
+                            className="py-3 flex items-center justify-between gap-4"
+                          >
+                            <div className="min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewFile(file)}
+                                className="text-sm font-medium text-white hover:text-sky-300 truncate block max-w-full text-left cursor-pointer"
+                              >
+                                {file.fileName}
+                              </button>
+                              <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                                {file.subject} · {formatStorageBytes(file.sizeBytes)} raw ·{' '}
+                                ~{formatStorageBytes(estDbSize)} in DB
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingFile(file)}
+                              className="p-1.5 text-red-400 hover:bg-red-950/60 rounded-lg transition-colors cursor-pointer shrink-0"
+                              aria-label={`Delete ${file.fileName}`}
+                              title="Delete file to free storage"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
         </main>
       </div>
 
@@ -1107,6 +1665,10 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
             <h2 className="font-display text-lg font-semibold text-white">Delete file?</h2>
             <p className="mt-2 text-sm text-slate-400 break-words">
               &ldquo;{deletingFile.fileName}&rdquo; will be removed permanently.
+              {deletingFile.storageMode === 'external' &&
+                isGoogleDriveUrl(deletingFile.externalUrl) &&
+                driveConn &&
+                ' If owned by your connected Google Drive, it will also be deleted from Drive.'}
             </p>
             <div className="mt-6 flex items-center justify-end gap-3">
               <button
@@ -1166,6 +1728,178 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Admin Upload to My Google Drive Modal */}
+      {uploadOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75"
+          onClick={() => !uploadingDrive && setUploadOpen(false)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleAdminDriveUpload}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-[#0f182a] border border-slate-700 shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
+              <h2 className="font-display text-lg font-semibold text-white">
+                Upload to My Google Drive
+              </h2>
+              <button
+                type="button"
+                onClick={() => setUploadOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {!driveConn ? (
+                <div className="rounded-xl border border-slate-700 bg-[#091120] p-6 text-center space-y-3">
+                  <p className="text-sm font-semibold text-white">
+                    Connect your Google Drive first
+                  </p>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Sign in with Google so files upload directly to your Drive&rsquo;s CSE-C Class
+                    Files folder (up to 100 MB each).
+                  </p>
+                  <div className="pt-1 flex justify-center">
+                    <GoogleSignInButton
+                      onClick={handleConnectDrive}
+                      loading={driveConnecting}
+                      label="Sign in with Google"
+                      theme="admin"
+                    />
+                  </div>
+                  {driveError && (
+                    <p className="text-xs leading-relaxed text-red-200 bg-red-950/50 border border-red-800/60 rounded-lg px-3 py-2 text-left">
+                      {driveError}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <label className="block w-full rounded-xl border-2 border-dashed border-slate-700 bg-[#091120] hover:border-sky-400 px-5 py-6 text-center transition-colors cursor-pointer">
+                    <input
+                      type="file"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        setUploadFile(f);
+                        if (f && !uploadName) setUploadName(f.name);
+                        setUploadError('');
+                      }}
+                    />
+                    <Upload className="w-6 h-6 mx-auto text-sky-400 mb-2" />
+                    <p className="text-sm font-semibold text-white">
+                      {uploadFile ? uploadFile.name : 'Choose a file to upload'}
+                    </p>
+                    <p className="text-xs text-slate-400 mt-1">
+                      {uploadFile
+                        ? `${formatBytes(uploadFile.size)} · Saving to ${driveConn.account.email}`
+                        : 'PDF, PPTX, DOCX, videos, ZIP, code (up to 100 MB)'}
+                    </p>
+                  </label>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                      Display File Name
+                    </label>
+                    <input
+                      type="text"
+                      value={uploadName}
+                      onChange={(e) => setUploadName(e.target.value)}
+                      placeholder="e.g. CSE-C_Syllabus.pdf"
+                      className="w-full px-3.5 py-2 text-sm bg-[#091120] border border-slate-700 rounded-lg text-white outline-none focus:border-sky-400"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                        Subject
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={uploadSubject}
+                        onChange={(e) => setUploadSubject(e.target.value)}
+                        className="w-full px-3.5 py-2 text-sm bg-[#091120] border border-slate-700 rounded-lg text-white outline-none focus:border-sky-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                        Share With
+                      </label>
+                      <select
+                        value={uploadBatch}
+                        onChange={(e) => setUploadBatch(e.target.value as TargetBatch)}
+                        className="w-full px-3 py-2 text-sm bg-[#091120] border border-slate-700 rounded-lg text-white outline-none focus:border-sky-400"
+                      >
+                        <option value="ALL">All CSE-C</option>
+                        <option value="23X">23X IDs</option>
+                        <option value="24X">24X IDs</option>
+                        <option value="25X">25X IDs</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                      Note (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={uploadNote}
+                      onChange={(e) => setUploadNote(e.target.value)}
+                      placeholder="Optional note for students"
+                      className="w-full px-3.5 py-2 text-sm bg-[#091120] border border-slate-700 rounded-lg text-white outline-none focus:border-sky-400"
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={uploadForward}
+                      onChange={(e) => setUploadForward(e.target.checked)}
+                      className="accent-sky-400 w-4 h-4"
+                    />
+                    Forward directly to students right after upload
+                  </label>
+                </>
+              )}
+
+              {uploadError && (
+                <p className="text-xs px-3 py-2 rounded-lg bg-red-950/60 border border-red-800/70 text-red-200">
+                  {uploadError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-slate-800 bg-[#0b1324]">
+              <button
+                type="button"
+                onClick={() => setUploadOpen(false)}
+                className="px-4 py-2 text-sm text-slate-300 hover:bg-slate-800 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              {driveConn && (
+                <button
+                  type="submit"
+                  disabled={uploadingDrive || !uploadFile}
+                  className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg cursor-pointer disabled:opacity-60"
+                >
+                  {uploadingDrive && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {uploadingDrive ? 'Uploading…' : 'Upload to Drive'}
+                </button>
+              )}
+            </div>
+          </form>
         </div>
       )}
 

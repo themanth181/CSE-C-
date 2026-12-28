@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { loadFileBlob, subscribeForwardedFiles, subscribeMessages } from '../lib/db';
+import { getDriveDownloadUrl, isGoogleDriveUrl } from '../lib/googleDrive';
 import {
   formatBytes,
   formatShortDate,
@@ -233,7 +234,7 @@ export function StudentPortal({ session, onLogout }: StudentPortalProps) {
   const handleQuickDownload = async (file: ClassFileRecord) => {
     if (file.storageMode === 'external' && file.externalUrl && isValidHttpUrl(file.externalUrl)) {
       const a = document.createElement('a');
-      a.href = file.externalUrl;
+      a.href = getDriveDownloadUrl(file.externalUrl) || file.externalUrl;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
       a.click();
@@ -582,6 +583,12 @@ export function StudentPortal({ session, onLogout }: StudentPortalProps) {
                             <span className="font-medium text-slate-700">{file.subject}</span>
                             <span aria-hidden="true">·</span>
                             <span>{formatShortDate(file.createdAt)}</span>
+                            {file.storageMode === 'external' && isGoogleDriveUrl(file.externalUrl) && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-blue-800 font-medium">Google Drive</span>
+                              </>
+                            )}
                             {file.isDuplicate && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -616,7 +623,7 @@ export function StudentPortal({ session, onLogout }: StudentPortalProps) {
                                 disabled={downloadingId === file.fileId}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-800 hover:bg-blue-900 rounded-lg transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
                               >
-                                {file.storageMode === 'external' ? (
+                                {file.storageMode === 'external' && !isGoogleDriveUrl(file.externalUrl) ? (
                                   <>
                                     <ExternalLink className="w-3.5 h-3.5" />
                                     Open
@@ -668,6 +675,12 @@ export function StudentPortal({ session, onLogout }: StudentPortalProps) {
                               <span>By {file.facultyName}</span>
                               <span aria-hidden="true">·</span>
                               <span>{formatShortDate(file.createdAt)}</span>
+                              {file.storageMode === 'external' && isGoogleDriveUrl(file.externalUrl) && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-blue-800 font-medium">Google Drive</span>
+                                </>
+                              )}
                               {file.isDuplicate && (
                                 <>
                                   <span aria-hidden="true">·</span>
@@ -693,7 +706,7 @@ export function StudentPortal({ session, onLogout }: StudentPortalProps) {
                             disabled={downloadingId === file.fileId}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-800 hover:bg-blue-900 rounded-lg transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
                           >
-                            {file.storageMode === 'external' ? (
+                            {file.storageMode === 'external' && !isGoogleDriveUrl(file.externalUrl) ? (
                               <>
                                 <ExternalLink className="w-3.5 h-3.5" />
                                 Open

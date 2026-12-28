@@ -575,6 +575,86 @@ export async function uploadClassFile(params: {
   }
 }
 
+export async function saveDriveFileMetadata(params: {
+  fileName: string;
+  sizeBytes: number;
+  mimeType: string;
+  viewUrl: string;
+  subject: string;
+  description: string;
+  actorRole: UserRole;
+  facultyId: string;
+  facultyName: string;
+  forwardedToStudents: boolean;
+  forwardNote: string;
+  targetBatch: TargetBatch;
+  existingFiles: ClassFileRecord[];
+}): Promise<{ fileId: string; fileName: string; isDuplicate: boolean; duplicateNumber: number }> {
+  const fileId = generateId('file');
+  if (!isValidHttpUrl(params.viewUrl)) {
+    throw new Error('Invalid Google Drive link returned.');
+  }
+
+  const extension = splitFileName(params.fileName).extension;
+  const dup = resolveDuplicateMeta({
+    desiredFileName: params.fileName,
+    extension,
+    sizeBytes: params.sizeBytes,
+    existingFiles: params.existingFiles,
+  });
+
+  // Infer real category (PDF, Slides, Document, Code, Image, etc.) so Drive files display properly
+  const fileCategory: FileCategory = inferFileCategory(extension, params.mimeType, false);
+
+  try {
+    await setDoc(doc(db, 'files', fileId), {
+      fileId,
+      fileName: dup.fileName,
+      baseName: dup.baseName,
+      extension,
+      mimeType: (params.mimeType || 'application/octet-stream').slice(0, 120),
+      fileCategory,
+      sizeBytes: Math.max(0, Math.min(Math.round(params.sizeBytes), 104857600)),
+      subject: (params.subject.trim() || 'General CSE').slice(0, 100),
+      description: params.description.trim().slice(0, 500),
+      facultyId: params.facultyId.slice(0, 64),
+      facultyName: params.facultyName.slice(0, 80),
+      storageMode: 'external',
+      chunkCount: 0,
+      externalUrl: params.viewUrl.slice(0, 1000),
+      forwardedToStudents: params.forwardedToStudents,
+      forwardNote: params.forwardNote.trim().slice(0, 300),
+      targetBatch: params.targetBatch,
+      isDuplicate: dup.isDuplicate,
+      duplicateNumber: dup.duplicateNumber,
+      originalFileId: dup.originalFileId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await logAudit({
+      actorRole: params.actorRole,
+      actorId: params.facultyId,
+      actorName: params.facultyName,
+      action: dup.isDuplicate
+        ? 'Uploaded duplicate to Drive'
+        : params.forwardedToStudents
+          ? 'Uploaded to Drive & forwarded'
+          : 'Uploaded draft to Drive',
+      details: `${dup.fileName} · ${params.subject.trim() || 'General CSE'}`,
+    });
+
+    return {
+      fileId,
+      fileName: dup.fileName,
+      isDuplicate: dup.isDuplicate,
+      duplicateNumber: dup.duplicateNumber,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `files/${fileId}`);
+  }
+}
+
 export async function duplicateClassFile(params: {
   source: ClassFileRecord;
   existingFiles: ClassFileRecord[];

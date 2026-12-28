@@ -21,6 +21,7 @@ import {
   deleteClassFile,
   deleteMessage,
   duplicateClassFile,
+  saveDriveFileMetadata,
   setFileForwardStatus,
   subscribeAllFiles,
   subscribeMessages,
@@ -28,6 +29,20 @@ import {
   updateMessage,
   uploadClassFile,
 } from '../lib/db';
+import {
+  connectGoogleDrive,
+  deleteGoogleDriveFile,
+  disconnectGoogleDrive,
+  DriveAuthError,
+  extractDriveFileId,
+  fetchDriveAccountAndQuota,
+  getDriveAccessToken,
+  initGoogleDriveAuth,
+  isGoogleDriveUrl,
+  renameGoogleDriveFile,
+  uploadFileToGoogleDrive,
+  type DriveConnectionState,
+} from '../lib/googleDrive';
 import {
   formatBytes,
   formatShortDate,
@@ -41,6 +56,7 @@ import {
 } from '../lib/types';
 import { categoryLabel, FileTypeIcon } from './FileIcon';
 import { FilePreviewModal } from './FilePreviewModal';
+import { GoogleDriveConnectCard, GoogleSignInButton } from './GoogleDriveConnectCard';
 
 interface FacultyPortalProps {
   session: SessionState;
@@ -61,9 +77,15 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<ClassFileRecord | null>(null);
 
+  // Google Drive connection state (token cached strictly in memory)
+  const [driveConn, setDriveConn] = useState<DriveConnectionState | null>(null);
+  const [driveConnecting, setDriveConnecting] = useState(false);
+  const [driveRefreshing, setDriveRefreshing] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+
   // Upload / New Forward File modal state
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [uploadMode, setUploadMode] = useState<'file' | 'link'>('file');
+  const [uploadMode, setUploadMode] = useState<'drive' | 'file' | 'link'>('drive');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [customName, setCustomName] = useState('');
   const [externalUrl, setExternalUrl] = useState('');
@@ -127,16 +149,79 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
       (list) => setMessages(list),
       (err) => console.error('Failed to load messages:', err),
     );
+    const unsubDrive = initGoogleDriveAuth(
+      (_user, token, existing) => {
+        if (existing) {
+          setDriveConn(existing);
+        } else {
+          void fetchDriveAccountAndQuota(token)
+            .then(setDriveConn)
+            .catch(() => setDriveConn(null));
+        }
+      },
+      () => {
+        setDriveConn(null);
+      },
+    );
     return () => {
       unsubFiles();
       unsubMsgs();
+      unsubDrive();
     };
   }, []);
+
+  const handleConnectDrive = async () => {
+    setDriveConnecting(true);
+    setDriveError(null);
+    try {
+      const { connection } = await connectGoogleDrive();
+      setDriveConn(connection);
+      showToast(`Connected Google Drive (${connection.account.email}).`);
+    } catch (err) {
+      setDriveError(
+        err instanceof Error
+          ? err.message
+          : 'Could not connect Google Drive. Please allow pop-ups and try again.',
+      );
+    } finally {
+      setDriveConnecting(false);
+    }
+  };
+
+  const handleDisconnectDrive = async () => {
+    await disconnectGoogleDrive();
+    setDriveConn(null);
+    setDriveError(null);
+    showToast('Disconnected Google Drive.');
+  };
+
+  const handleRefreshDrive = async () => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConn(null);
+      return;
+    }
+    setDriveRefreshing(true);
+    setDriveError(null);
+    try {
+      const updated = await fetchDriveAccountAndQuota(token);
+      setDriveConn(updated);
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        setDriveConn(null);
+        setDriveError(err.message);
+      } else {
+        setDriveError(err instanceof Error ? err.message : 'Unable to refresh Drive storage.');
+      }
+    } finally {
+      setDriveRefreshing(false);
+    }
+  };
 
   // Live duplicate preview while uploading
   const duplicatePreview = useMemo(() => {
     const nameToCheck =
-      uploadMode === 'file'
+      uploadMode === 'file' || uploadMode === 'drive'
         ? customName.trim() || selectedFile?.name || ''
         : customName.trim();
     if (!nameToCheck) return false;
@@ -146,7 +231,7 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
       const fBaseKey = `${stripDuplicateSuffix(f.baseName || splitFileName(f.fileName).stem).toLowerCase()}${f.extension ? `.${f.extension.toLowerCase()}` : ''}`;
       const sameName = fBaseKey === baseKey;
       const sameSizeType =
-        uploadMode === 'file' &&
+        (uploadMode === 'file' || uploadMode === 'drive') &&
         selectedFile &&
         selectedFile.size > 0 &&
         f.sizeBytes === selectedFile.size &&
@@ -202,19 +287,52 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
     setUploadError('');
     setUploading(true);
     try {
-      const result = await uploadClassFile({
-        file: uploadMode === 'file' ? selectedFile : null,
-        customName: customName.trim(),
-        externalUrl: uploadMode === 'link' ? externalUrl.trim() : '',
-        subject: uploadSubject.trim() || session.subject || 'Core CSE',
-        description: uploadDescription,
-        facultyId: session.userId,
-        facultyName: session.displayName,
-        forwardedToStudents: uploadForwardNow,
-        forwardNote: uploadNote,
-        targetBatch: uploadBatch,
-        existingFiles: files,
-      });
+      let result: { fileId: string; fileName: string; isDuplicate: boolean; duplicateNumber: number };
+      if (uploadMode === 'drive') {
+        const token = getDriveAccessToken();
+        if (!token) {
+          throw new Error('Please connect your Google Drive account first using Sign in with Google.');
+        }
+        if (!selectedFile) {
+          throw new Error('Please choose a file to upload to Google Drive.');
+        }
+        const desiredName = customName.trim() || selectedFile.name;
+        const driveUploaded = await uploadFileToGoogleDrive({
+          accessToken: token,
+          file: selectedFile,
+          fileName: desiredName,
+        });
+        result = await saveDriveFileMetadata({
+          fileName: desiredName,
+          sizeBytes: driveUploaded.sizeBytes,
+          mimeType: driveUploaded.mimeType,
+          viewUrl: driveUploaded.viewUrl,
+          subject: uploadSubject.trim() || session.subject || 'Core CSE',
+          description: uploadDescription,
+          actorRole: 'faculty',
+          facultyId: session.userId,
+          facultyName: session.displayName,
+          forwardedToStudents: uploadForwardNow,
+          forwardNote: uploadNote,
+          targetBatch: uploadBatch,
+          existingFiles: files,
+        });
+        void fetchDriveAccountAndQuota(token).then(setDriveConn).catch(() => undefined);
+      } else {
+        result = await uploadClassFile({
+          file: uploadMode === 'file' ? selectedFile : null,
+          customName: customName.trim(),
+          externalUrl: uploadMode === 'link' ? externalUrl.trim() : '',
+          subject: uploadSubject.trim() || session.subject || 'Core CSE',
+          description: uploadDescription,
+          facultyId: session.userId,
+          facultyName: session.displayName,
+          forwardedToStudents: uploadForwardNow,
+          forwardNote: uploadNote,
+          targetBatch: uploadBatch,
+          existingFiles: files,
+        });
+      }
       setUploadOpen(false);
       setSelectedFile(null);
       setCustomName('');
@@ -229,6 +347,9 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
             : `Saved "${result.fileName}" to your drafts.`,
       );
     } catch (err) {
+      if (err instanceof DriveAuthError) {
+        setDriveConn(null);
+      }
       setUploadError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
       setUploading(false);
@@ -240,6 +361,14 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
     if (!editingFile) return;
     setSavingEdit(true);
     try {
+      const token = getDriveAccessToken();
+      const driveId =
+        editingFile.storageMode === 'external' ? extractDriveFileId(editingFile.externalUrl) : null;
+      if (token && driveId && editName.trim() && editName.trim() !== editingFile.fileName) {
+        await renameGoogleDriveFile(token, driveId, editName.trim()).catch((err) => {
+          console.warn('Could not rename file in Google Drive:', err);
+        });
+      }
       await updateClassFile({
         file: editingFile,
         newFileName: editName,
@@ -302,14 +431,29 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
     if (!deletingFile) return;
     setDeleting(true);
     try {
+      let noteSuffix = '';
+      const token = getDriveAccessToken();
+      const driveId =
+        deletingFile.storageMode === 'external' ? extractDriveFileId(deletingFile.externalUrl) : null;
+      if (token && driveId) {
+        const res = await deleteGoogleDriveFile(token, driveId);
+        noteSuffix =
+          res === 'deleted'
+            ? ' (also removed from Google Drive)'
+            : ' (removed from portal)';
+        void fetchDriveAccountAndQuota(token).then(setDriveConn).catch(() => undefined);
+      }
       await deleteClassFile({
         file: deletingFile,
         actorRole: 'faculty',
         actorId: session.userId,
         actorName: session.displayName,
       });
-      showToast(`Deleted "${deletingFile.fileName}".`);
+      showToast(`Deleted "${deletingFile.fileName}"${noteSuffix}.`);
       setDeletingFile(null);
+    } catch (err) {
+      if (err instanceof DriveAuthError) setDriveConn(null);
+      showToast(err instanceof Error ? err.message : 'Could not delete file.');
     } finally {
       setDeleting(false);
     }
@@ -468,6 +612,7 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
               type="button"
               onClick={() => {
                 setUploadError('');
+                setDriveError(null);
                 setUploadForwardNow(true);
                 setUploadOpen(true);
               }}
@@ -506,6 +651,22 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
               <p className="text-xs text-[#9c7a60] mt-0.5">{stat.sub}</p>
             </div>
           ))}
+        </section>
+
+        {/* Faculty Personal Google Drive Connection & 15 GB Quota */}
+        <section className="mt-6">
+          <GoogleDriveConnectCard
+            theme="faculty"
+            connection={driveConn}
+            connecting={driveConnecting}
+            refreshing={driveRefreshing}
+            error={uploadOpen ? null : driveError}
+            onConnect={handleConnectDrive}
+            onDisconnect={handleDisconnectDrive}
+            onRefresh={handleRefreshDrive}
+            heading="My Google Drive Storage"
+            description="Link your own Google account to store large class files (up to 100 MB each) in your Drive's CSE-C Class Files folder without using database space."
+          />
         </section>
 
         {activeTab === 'files' ? (
@@ -617,6 +778,12 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
                                 : `Forwarded (${file.targetBatch} IDs)`
                               : 'Draft'}
                           </span>
+                          {file.storageMode === 'external' && isGoogleDriveUrl(file.externalUrl) && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-medium text-[#9a3412]">Google Drive</span>
+                            </>
+                          )}
                           {file.isDuplicate && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -937,31 +1104,106 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
               <div className="flex gap-1 p-1 rounded-xl bg-[#f3e7d8]">
                 <button
                   type="button"
-                  onClick={() => setUploadMode('file')}
-                  className={`flex-1 inline-flex items-center justify-center gap-2 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                    uploadMode === 'file'
+                  onClick={() => {
+                    setUploadMode('drive');
+                    setUploadError('');
+                  }}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                    uploadMode === 'drive'
                       ? 'bg-[#fffdf9] text-[#7c2d12] shadow-sm'
                       : 'text-[#7c5b43]'
                   }`}
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  Upload File
+                  Google Drive
                 </button>
                 <button
                   type="button"
-                  onClick={() => setUploadMode('link')}
-                  className={`flex-1 inline-flex items-center justify-center gap-2 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  onClick={() => {
+                    setUploadMode('file');
+                    setUploadError('');
+                  }}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                    uploadMode === 'file'
+                      ? 'bg-[#fffdf9] text-[#7c2d12] shadow-sm'
+                      : 'text-[#7c5b43]'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  DB (≤6 MB)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUploadMode('link');
+                    setUploadError('');
+                  }}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     uploadMode === 'link'
                       ? 'bg-[#fffdf9] text-[#7c2d12] shadow-sm'
                       : 'text-[#7c5b43]'
                   }`}
                 >
                   <Link2 className="w-3.5 h-3.5" />
-                  Share Cloud Link
+                  Cloud Link
                 </button>
               </div>
 
-              {uploadMode === 'file' ? (
+              {uploadMode === 'drive' ? (
+                !driveConn ? (
+                  <div className="rounded-xl border border-[#e3d2bd] bg-[#fff9f0] p-6 text-center space-y-3">
+                    <p className="text-sm font-semibold text-[#3e2719]">
+                      Connect your Google Drive to upload
+                    </p>
+                    <p className="text-xs text-[#7c5b43] leading-relaxed max-w-sm mx-auto">
+                      Files up to 100 MB upload straight to your Drive&rsquo;s CSE-C Class Files
+                      folder and are shared view-only with students.
+                    </p>
+                    <div className="pt-1 flex justify-center">
+                      <GoogleSignInButton
+                        onClick={handleConnectDrive}
+                        loading={driveConnecting}
+                        label="Sign in with Google"
+                        theme="faculty"
+                      />
+                    </div>
+                    {driveError && (
+                      <p className="text-xs leading-relaxed text-[#9a3412] bg-[#fdeee9] border border-[#f2c6b4] rounded-lg px-3 py-2 text-left">
+                        {driveError}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        setSelectedFile(f);
+                        if (f && !customName) setCustomName(f.name);
+                        setUploadError('');
+                      }}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="w-full rounded-xl border-2 border-dashed border-[#dfc7ab] bg-[#fff9f0] hover:bg-[#fef3e1] px-5 py-6 text-center transition-colors cursor-pointer"
+                    >
+                      <Upload className="w-6 h-6 mx-auto text-[#b45309] mb-2" />
+                      <p className="text-sm font-semibold text-[#3e2719]">
+                        {selectedFile ? selectedFile.name : 'Choose a file for Google Drive'}
+                      </p>
+                      <p className="text-xs text-[#866750] mt-1">
+                        {selectedFile
+                          ? `${formatBytes(selectedFile.size)} · Uploads to ${driveConn.account.email}`
+                          : 'PDF, PPTX, DOCX, videos, ZIP, code (up to 100 MB per file)'}
+                      </p>
+                    </button>
+                  </div>
+                )
+              ) : uploadMode === 'file' ? (
                 <div>
                   <input
                     ref={fileInputRef}
@@ -1095,14 +1337,23 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
               </button>
               <button
                 type="submit"
-                disabled={uploading}
-                className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-[#fffdf9] bg-[#b45309] hover:bg-[#9a3412] rounded-xl cursor-pointer disabled:opacity-60"
+                disabled={uploading || (uploadMode === 'drive' && !driveConn)}
+                className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-[#fffdf9] bg-[#b45309] hover:bg-[#9a3412] rounded-xl cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {uploading ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
                     Uploading…
                   </>
+                ) : uploadMode === 'drive' ? (
+                  uploadForwardNow ? (
+                    <>
+                      <Send className="w-4 h-4" />
+                      Upload to Drive &amp; Forward
+                    </>
+                  ) : (
+                    'Save to Drive'
+                  )
                 ) : uploadForwardNow ? (
                   <>
                     <Send className="w-4 h-4" />
@@ -1350,6 +1601,10 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
             <p className="mt-2 text-sm text-[#74543e] break-words">
               &ldquo;{deletingFile.fileName}&rdquo; will be permanently removed for both faculty and
               students.
+              {deletingFile.storageMode === 'external' &&
+                isGoogleDriveUrl(deletingFile.externalUrl) &&
+                driveConn &&
+                ' If this file is stored in your connected Google Drive, it will also be deleted from Drive.'}
             </p>
             <div className="mt-6 flex items-center justify-end gap-3">
               <button

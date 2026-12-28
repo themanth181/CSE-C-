@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Download, ExternalLink, Loader2, X } from 'lucide-react';
 import { loadFileBlob } from '../lib/db';
+import { getDriveDownloadUrl, getDrivePreviewUrl, isGoogleDriveUrl } from '../lib/googleDrive';
 import { formatBytes, formatTimestamp, isValidHttpUrl, type ClassFileRecord } from '../lib/types';
 import { categoryLabel, FileTypeIcon } from './FileIcon';
 
@@ -92,10 +93,15 @@ export function FilePreviewModal({ file, theme, onClose }: FilePreviewModalProps
       ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
       : 'bg-blue-700 hover:bg-blue-800 text-white';
 
+  const isDriveFile =
+    file.storageMode === 'external' && Boolean(file.externalUrl) && isGoogleDriveUrl(file.externalUrl);
+  const drivePreviewUrl = isDriveFile ? getDrivePreviewUrl(file.externalUrl) : null;
+  const driveDownloadUrl = isDriveFile ? getDriveDownloadUrl(file.externalUrl) : null;
+
   const handleDownload = () => {
     if (file.storageMode === 'external' && file.externalUrl && isValidHttpUrl(file.externalUrl)) {
       const a = document.createElement('a');
-      a.href = file.externalUrl;
+      a.href = driveDownloadUrl || file.externalUrl;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
       a.click();
@@ -190,6 +196,29 @@ export function FilePreviewModal({ file, theme, onClose }: FilePreviewModalProps
               <Loader2 className="w-6 h-6 animate-spin opacity-70" />
               <p className={`text-sm ${mutedClass}`}>Loading file preview…</p>
             </div>
+          ) : canExternalOpen && drivePreviewUrl ? (
+            <div className="space-y-3">
+              <iframe
+                src={drivePreviewUrl}
+                title={file.fileName}
+                className="w-full h-[58vh] rounded-xl border border-black/10 bg-white"
+                allow="autoplay"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className={mutedClass}>Hosted in Google Drive</span>
+                <a
+                  href={file.externalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`inline-flex items-center gap-1.5 font-medium underline ${
+                    isFaculty ? 'text-[#9a3412]' : isAdmin ? 'text-sky-400' : 'text-blue-800'
+                  }`}
+                >
+                  Open in Google Drive
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
           ) : canExternalOpen ? (
             <div
               className={`rounded-xl border p-8 text-center ${
@@ -283,7 +312,7 @@ export function FilePreviewModal({ file, theme, onClose }: FilePreviewModalProps
             disabled={!canExternalOpen && !objectUrl}
             className={`inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${primaryBtnClass}`}
           >
-            {canExternalOpen ? (
+            {canExternalOpen && !isDriveFile ? (
               <>
                 <ExternalLink className="w-4 h-4" />
                 Open Link
