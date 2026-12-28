@@ -468,11 +468,11 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
               </div>
 
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-                {/* Batch Breakdown */}
+                {/* Roll ID Prefix Breakdown */}
                 <div className="xl:col-span-5 rounded-xl bg-[#0f182a] border border-slate-800 p-6">
                   <div className="flex items-center justify-between mb-4">
                     <h2 className="font-display text-base font-semibold text-white">
-                      Student Batch Roster
+                      CSE-C Student Roster
                     </h2>
                     <button
                       type="button"
@@ -490,7 +490,7 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                         <div key={batch}>
                           <div className="flex items-center justify-between text-xs mb-1.5">
                             <span className="font-mono-tabular text-slate-200 font-medium">
-                              {batch} Prefix Batch
+                              {batch} ID Prefix
                             </span>
                             <span className="font-mono-tabular text-slate-400">
                               {count} students ({pct}%)
@@ -712,7 +712,9 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                               }
                             >
                               {file.forwardedToStudents
-                                ? `Forwarded (${file.targetBatch})`
+                                ? file.targetBatch === 'ALL'
+                                  ? 'Forwarded (CSE-C)'
+                                  : `Forwarded (${file.targetBatch} IDs)`
                                 : 'Draft'}
                             </span>
                             {file.isDuplicate && (
@@ -768,7 +770,7 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                         <p className="text-sm font-semibold text-white">{msg.facultyName}</p>
                         <p className="text-xs text-slate-400 mt-0.5">
                           {msg.subject ? `${msg.subject} · ` : ''}
-                          {msg.targetBatch === 'ALL' ? 'All Batches' : `Batch ${msg.targetBatch}`}
+                          {msg.targetBatch === 'ALL' ? 'All CSE-C' : `${msg.targetBatch} IDs`}
                           {' · '}
                           {formatTimestamp(msg.createdAt)}
                         </p>
@@ -798,7 +800,7 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search student College ID or batch…"
+                    placeholder="Search student College ID or prefix…"
                     className="w-full pl-10 pr-4 py-2 text-sm bg-[#0f182a] border border-slate-700 rounded-lg text-slate-100 placeholder-slate-500 outline-none focus:border-sky-400"
                   />
                 </div>
@@ -821,7 +823,7 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                     <thead className="border-b border-slate-800 text-xs text-slate-400">
                       <tr>
                         <th className="py-3.5 px-5 font-medium">College ID</th>
-                        <th className="py-3.5 px-5 font-medium">Batch</th>
+                        <th className="py-3.5 px-5 font-medium">ID Prefix</th>
                         <th className="py-3.5 px-5 font-medium">Times Logged In</th>
                         <th className="py-3.5 px-5 font-medium">First Login</th>
                         <th className="py-3.5 px-5 font-medium">Last Active</th>

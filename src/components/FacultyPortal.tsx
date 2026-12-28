@@ -275,7 +275,7 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
       });
       showToast(
         forwarded
-          ? `Forwarded "${forwardingFile.fileName}" to ${forwardBatch === 'ALL' ? 'all students' : `Batch ${forwardBatch}`}.`
+          ? `Forwarded "${forwardingFile.fileName}" to ${forwardBatch === 'ALL' ? 'all CSE-C students' : `${forwardBatch} IDs`}.`
           : `Moved "${forwardingFile.fileName}" back to Draft.`,
       );
       setForwardingFile(null);
@@ -612,7 +612,9 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
                             }`}
                           >
                             {file.forwardedToStudents
-                              ? `Forwarded (${file.targetBatch})`
+                              ? file.targetBatch === 'ALL'
+                                ? 'Forwarded (CSE-C)'
+                                : `Forwarded (${file.targetBatch} IDs)`
                               : 'Draft'}
                           </span>
                           {file.isDuplicate && (
@@ -728,10 +730,10 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
                     onChange={(e) => setMsgBatch(e.target.value as TargetBatch)}
                     className="w-full px-3 py-2 text-sm bg-[#fffaf2] border border-[#e3d2bd] rounded-xl text-[#3e2719] outline-none focus:border-[#b45309]"
                   >
-                    <option value="ALL">All Batches</option>
-                    <option value="23X">23X Batch</option>
-                    <option value="24X">24X Batch</option>
-                    <option value="25X">25X Batch</option>
+                    <option value="ALL">All CSE-C</option>
+                    <option value="23X">23X IDs</option>
+                    <option value="24X">24X IDs</option>
+                    <option value="25X">25X IDs</option>
                   </select>
                 </div>
               </div>
@@ -844,7 +846,7 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
                         </p>
                         <p className="text-xs text-[#866750] mt-0.5">
                           {msg.subject ? `${msg.subject} · ` : ''}
-                          {msg.targetBatch === 'ALL' ? 'All Batches' : `Batch ${msg.targetBatch}`}
+                          {msg.targetBatch === 'ALL' ? 'All CSE-C' : `${msg.targetBatch} IDs`}
                           {' · '}
                           {formatTimestamp(msg.createdAt)}
                         </p>
@@ -1038,17 +1040,17 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#5c3d28] mb-1.5">
-                    Target Batch
+                    Share With
                   </label>
                   <select
                     value={uploadBatch}
                     onChange={(e) => setUploadBatch(e.target.value as TargetBatch)}
                     className="w-full px-3 py-2 text-sm bg-[#fffaf2] border border-[#e3d2bd] rounded-xl text-[#3e2719] outline-none focus:border-[#b45309]"
                   >
-                    <option value="ALL">All Batches</option>
-                    <option value="23X">23X Batch</option>
-                    <option value="24X">24X Batch</option>
-                    <option value="25X">25X Batch</option>
+                    <option value="ALL">All CSE-C</option>
+                    <option value="23X">23X IDs</option>
+                    <option value="24X">24X IDs</option>
+                    <option value="25X">25X IDs</option>
                   </select>
                 </div>
               </div>
@@ -1170,17 +1172,17 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#5c3d28] mb-1.5">
-                    Target Batch
+                    Share With
                   </label>
                   <select
                     value={editBatch}
                     onChange={(e) => setEditBatch(e.target.value as TargetBatch)}
                     className="w-full px-3 py-2 text-sm bg-[#fffaf2] border border-[#e3d2bd] rounded-xl text-[#3e2719] outline-none focus:border-[#b45309]"
                   >
-                    <option value="ALL">All Batches</option>
-                    <option value="23X">23X Batch</option>
-                    <option value="24X">24X Batch</option>
-                    <option value="25X">25X Batch</option>
+                    <option value="ALL">All CSE-C</option>
+                    <option value="23X">23X IDs</option>
+                    <option value="24X">24X IDs</option>
+                    <option value="25X">25X IDs</option>
                   </select>
                 </div>
               </div>
@@ -1270,17 +1272,17 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
               </p>
               <div>
                 <label className="block text-xs font-semibold text-[#5c3d28] mb-1.5">
-                  Send to Batch
+                  Send to
                 </label>
                 <select
                   value={forwardBatch}
                   onChange={(e) => setForwardBatch(e.target.value as TargetBatch)}
                   className="w-full px-3 py-2.5 text-sm bg-[#fffaf2] border border-[#e3d2bd] rounded-xl text-[#3e2719] outline-none focus:border-[#b45309]"
                 >
-                  <option value="ALL">All CSE-C Batches</option>
-                  <option value="23X">23X Batch Only</option>
-                  <option value="24X">24X Batch Only</option>
-                  <option value="25X">25X Batch Only</option>
+                  <option value="ALL">All CSE-C Students</option>
+                  <option value="23X">23X IDs Only</option>
+                  <option value="24X">24X IDs Only</option>
+                  <option value="25X">25X IDs Only</option>
                 </select>
               </div>
               <div>

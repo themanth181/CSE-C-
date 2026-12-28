@@ -13,7 +13,6 @@ import {
   MessageSquare,
   Pin,
   Search,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { loadFileBlob, subscribeForwardedFiles, subscribeMessages } from '../lib/db';
@@ -142,7 +141,6 @@ export function StudentPortal({ session, onLogout }: StudentPortalProps) {
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
   const studentBatch = session.batch || 'ALL';
-  const loginCount = session.loginCount ?? 1;
 
   useEffect(() => {
     const unsubFiles = subscribeForwardedFiles(
@@ -347,7 +345,7 @@ export function StudentPortal({ session, onLogout }: StudentPortalProps) {
           <div className="relative z-10 px-7 py-9 md:px-10 md:py-11 flex flex-col lg:flex-row lg:items-end lg:justify-between gap-6">
             <div className="max-w-2xl">
               <p className="text-xs font-medium tracking-wide text-sky-200">
-                Student Portal · Batch {studentBatch} · Roll No.{' '}
+                Student Portal · CSE-C · Roll No.{' '}
                 <span className="font-mono-tabular">{session.userId}</span>
               </p>
               <h1 className="font-display text-3xl md:text-4xl font-semibold tracking-tight text-white mt-2 text-balance">
@@ -388,8 +386,8 @@ export function StudentPortal({ session, onLogout }: StudentPortalProps) {
           </div>
         </section>
 
-        {/* Clean 3-Column Summary Strip directly below hero */}
-        <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        {/* Clean 2-Column Summary Strip directly below hero */}
+        <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="bg-white rounded-xl border border-slate-200/80 px-5 py-4 flex items-center gap-4">
             <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-800 flex items-center justify-center shrink-0">
               <FileText className="w-5 h-5" />
@@ -415,20 +413,6 @@ export function StudentPortal({ session, onLogout }: StudentPortalProps) {
               </p>
               <p className="text-xs text-slate-500 mt-1">
                 Faculty {batchMessages.length === 1 ? 'announcement' : 'announcements'}
-              </p>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-xl border border-slate-200/80 px-5 py-4 flex items-center gap-4">
-            <div className="w-11 h-11 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
-              <UserCheck className="w-5 h-5" />
-            </div>
-            <div>
-              <p className="text-2xl font-display font-semibold text-slate-900 tabular-nums leading-none">
-                {loginCount}
-              </p>
-              <p className="text-xs text-slate-500 mt-1 tabular-nums">
-                Total portal {loginCount === 1 ? 'login' : 'logins'}
               </p>
             </div>
           </div>
@@ -940,7 +924,7 @@ export function StudentPortal({ session, onLogout }: StudentPortalProps) {
                           )}
                           {msg.subject && <span aria-hidden="true">·</span>}
                           <span>
-                            {msg.targetBatch === 'ALL' ? 'All Batches' : `Batch ${msg.targetBatch}`}
+                            {msg.targetBatch === 'ALL' ? 'All CSE-C' : `${msg.targetBatch} IDs`}
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>{formatTimestamp(msg.createdAt)}</span>

@@ -136,7 +136,7 @@ export function LoginView({ mode, onBack, onSwitch, onAuthenticated }: LoginView
           actorId: rollCheck.normalized,
           actorName: rollCheck.normalized,
           action: 'Student signed in',
-          details: `Batch ${rollCheck.batch} · Login #${loginCount}`,
+          details: `Roll prefix ${rollCheck.batch} · Login #${loginCount}`,
         });
         onAuthenticated({ ...session, loginCount });
         return;

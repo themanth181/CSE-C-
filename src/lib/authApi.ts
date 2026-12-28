@@ -59,6 +59,26 @@ export async function verifyFacultyApi(params: {
   return readJson<SessionState>(res);
 }
 
+export async function verifySessionApi(
+  token: string,
+): Promise<{ status: 'valid'; session: Omit<SessionState, 'token'> } | { status: 'invalid' } | { status: 'error' }> {
+  try {
+    const res = await fetch('/api/auth/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 401 || res.status === 403) {
+      return { status: 'invalid' };
+    }
+    if (!res.ok) {
+      return { status: 'error' };
+    }
+    const data = (await res.json()) as Omit<SessionState, 'token'>;
+    return { status: 'valid', session: data };
+  } catch {
+    return { status: 'error' };
+  }
+}
+
 export async function logoutApi(): Promise<void> {
   await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
 }
