@@ -1,0 +1,397 @@
+{
+  "entities": {
+    "Faculty": {
+      "title": "Faculty",
+      "description": "Faculty account managed by CSE-C Admin with salted password hash.",
+      "type": "object",
+      "properties": {
+        "facultyId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "department": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "designation": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 160
+        },
+        "passwordSalt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "facultyId",
+        "displayId",
+        "name",
+        "department",
+        "designation",
+        "subject",
+        "passwordHash",
+        "passwordSalt",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassFile": {
+      "title": "ClassFile",
+      "description": "Metadata for a file uploaded by faculty, with duplicate tracking and forwarding state.",
+      "type": "object",
+      "properties": {
+        "fileId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "baseName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "extension": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "fileCategory": {
+          "type": "string",
+          "enum": ["pdf", "slides", "document", "code", "image", "archive", "spreadsheet", "link", "other"]
+        },
+        "sizeBytes": {
+          "type": "integer"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "facultyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "facultyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "storageMode": {
+          "type": "string",
+          "enum": ["firestore", "chunked", "external", "none"]
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "externalUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "forwardedToStudents": {
+          "type": "boolean"
+        },
+        "forwardNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "targetBatch": {
+          "type": "string",
+          "enum": ["ALL", "23X", "24X", "25X"]
+        },
+        "isDuplicate": {
+          "type": "boolean"
+        },
+        "duplicateNumber": {
+          "type": "integer"
+        },
+        "originalFileId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "fileId",
+        "fileName",
+        "baseName",
+        "extension",
+        "mimeType",
+        "fileCategory",
+        "sizeBytes",
+        "subject",
+        "description",
+        "facultyId",
+        "facultyName",
+        "storageMode",
+        "chunkCount",
+        "externalUrl",
+        "forwardedToStudents",
+        "forwardNote",
+        "targetBatch",
+        "isDuplicate",
+        "duplicateNumber",
+        "originalFileId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FileChunk": {
+      "title": "FileChunk",
+      "description": "Base64 content chunk belonging to a ClassFile document.",
+      "type": "object",
+      "properties": {
+        "fileId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "index": {
+          "type": "integer"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 550000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["fileId", "index", "data", "createdAt"]
+    },
+    "ClassMessage": {
+      "title": "ClassMessage",
+      "description": "Faculty-only broadcast message displayed in real time inside Student and Faculty portals.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "facultyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "facultyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "targetBatch": {
+          "type": "string",
+          "enum": ["ALL", "23X", "24X", "25X"]
+        },
+        "attachmentFileId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "attachmentFileName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "messageId",
+        "facultyId",
+        "facultyName",
+        "subject",
+        "text",
+        "pinned",
+        "targetBatch",
+        "attachmentFileId",
+        "attachmentFileName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentSessionRecord": {
+      "title": "StudentSessionRecord",
+      "description": "Class roster record keyed by validated CSE-C student College ID.",
+      "type": "object",
+      "properties": {
+        "rollNo": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 12,
+          "pattern": "^(23X|24X|25X)[A-Z0-9]{6,8}[0-9]$"
+        },
+        "batch": {
+          "type": "string",
+          "enum": ["23X", "24X", "25X"]
+        },
+        "loginCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["rollNo", "batch", "loginCount", "createdAt", "lastSeenAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Administrative activity record for CSE-C portal operations.",
+      "type": "object",
+      "properties": {
+        "logId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["admin", "faculty", "student"]
+        },
+        "actorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "details": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["logId", "actorRole", "actorId", "actorName", "action", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/faculty/{facultyId}": {
+      "schema": { "$ref": "#/entities/Faculty" },
+      "description": "Admin-managed faculty accounts storing salted scrypt password hashes."
+    },
+    "/files/{fileId}": {
+      "schema": { "$ref": "#/entities/ClassFile" },
+      "description": "Uploaded file metadata with duplicate markers and forwarding status."
+    },
+    "/file_chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/FileChunk" },
+      "description": "Base64 file data chunks separated from metadata for fast queries."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ClassMessage" },
+      "description": "Faculty-only broadcast announcements visible to students."
+    },
+    "/students/{rollNo}": {
+      "schema": { "$ref": "#/entities/StudentSessionRecord" },
+      "description": "Validated student roll number roster records."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Portal activity logs displayed in the CSE Admin console."
+    }
+  }
+}

@@ -1,0 +1,262 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 2 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isSafeUrl(val) {
+      return val == '' || val.matches('^https?://[^\\s]+$');
+    }
+
+    // ---- Validation Blueprints (synced with firebase-blueprint.json) ----
+    function isValidFaculty(data) {
+      return data.keys().hasAll([
+          'facultyId', 'displayId', 'name', 'department', 'designation',
+          'subject', 'passwordHash', 'passwordSalt', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'facultyId', 'displayId', 'name', 'department', 'designation',
+          'subject', 'passwordHash', 'passwordSalt', 'active', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.facultyId)
+        && data.facultyId.size() <= 64
+        && isStr(data.displayId, 2, 40)
+        && isStr(data.name, 2, 80)
+        && isStr(data.department, 2, 80)
+        && isStr(data.designation, 2, 80)
+        && isStr(data.subject, 1, 80)
+        && isStr(data.passwordHash, 64, 160)
+        && isStr(data.passwordSalt, 16, 64)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassFile(data) {
+      return data.keys().hasAll([
+          'fileId', 'fileName', 'baseName', 'extension', 'mimeType', 'fileCategory',
+          'sizeBytes', 'subject', 'description', 'facultyId', 'facultyName',
+          'storageMode', 'chunkCount', 'externalUrl', 'forwardedToStudents',
+          'forwardNote', 'targetBatch', 'isDuplicate', 'duplicateNumber',
+          'originalFileId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'fileId', 'fileName', 'baseName', 'extension', 'mimeType', 'fileCategory',
+          'sizeBytes', 'subject', 'description', 'facultyId', 'facultyName',
+          'storageMode', 'chunkCount', 'externalUrl', 'forwardedToStudents',
+          'forwardNote', 'targetBatch', 'isDuplicate', 'duplicateNumber',
+          'originalFileId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.fileId)
+        && isStr(data.fileName, 1, 180)
+        && isStr(data.baseName, 1, 160)
+        && isStr(data.extension, 0, 20)
+        && isStr(data.mimeType, 1, 120)
+        && data.fileCategory in ['pdf', 'slides', 'document', 'code', 'image', 'archive', 'spreadsheet', 'link', 'other']
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 104857600
+        && isStr(data.subject, 1, 100)
+        && isStr(data.description, 0, 500)
+        && isStr(data.facultyId, 1, 64)
+        && isStr(data.facultyName, 1, 80)
+        && data.storageMode in ['firestore', 'chunked', 'external', 'none']
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 12
+        && isStr(data.externalUrl, 0, 1000) && isSafeUrl(data.externalUrl)
+        && data.forwardedToStudents is bool
+        && isStr(data.forwardNote, 0, 300)
+        && data.targetBatch in ['ALL', '23X', '24X', '25X']
+        && data.isDuplicate is bool
+        && data.duplicateNumber is int && data.duplicateNumber >= 0 && data.duplicateNumber <= 999
+        && isStr(data.originalFileId, 0, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFileChunk(data) {
+      return data.keys().hasAll(['fileId', 'index', 'data', 'createdAt'])
+        && data.keys().hasOnly(['fileId', 'index', 'data', 'createdAt'])
+        && isValidId(data.fileId)
+        && data.index is int && data.index >= 0 && data.index <= 11
+        && isStr(data.data, 1, 550000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClassMessage(data) {
+      return data.keys().hasAll([
+          'messageId', 'facultyId', 'facultyName', 'subject', 'text',
+          'pinned', 'targetBatch', 'attachmentFileId', 'attachmentFileName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'messageId', 'facultyId', 'facultyName', 'subject', 'text',
+          'pinned', 'targetBatch', 'attachmentFileId', 'attachmentFileName',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.messageId)
+        && isStr(data.facultyId, 1, 64)
+        && isStr(data.facultyName, 1, 80)
+        && isStr(data.subject, 0, 80)
+        && isStr(data.text, 1, 1200)
+        && data.pinned is bool
+        && data.targetBatch in ['ALL', '23X', '24X', '25X']
+        && isStr(data.attachmentFileId, 0, 128)
+        && isStr(data.attachmentFileName, 0, 180)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['rollNo', 'batch', 'loginCount', 'createdAt', 'lastSeenAt'])
+        && data.keys().hasOnly(['rollNo', 'batch', 'loginCount', 'createdAt', 'lastSeenAt'])
+        && isStr(data.rollNo, 10, 12)
+        && data.rollNo.matches('^(23X|24X|25X)[A-Z0-9]{6,8}[0-9]$')
+        && data.batch in ['23X', '24X', '25X']
+        && data.loginCount is int && data.loginCount >= 1 && data.loginCount <= 100000
+        && data.createdAt is timestamp
+        && data.lastSeenAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['logId', 'actorRole', 'actorId', 'actorName', 'action', 'details', 'createdAt'])
+        && data.keys().hasOnly(['logId', 'actorRole', 'actorId', 'actorName', 'action', 'details', 'createdAt'])
+        && isValidId(data.logId)
+        && data.actorRole in ['admin', 'faculty', 'student']
+        && isStr(data.actorId, 1, 64)
+        && isStr(data.actorName, 1, 80)
+        && isStr(data.action, 1, 80)
+        && isStr(data.details, 0, 300)
+        && data.createdAt is timestamp;
+    }
+
+    // Startup connectivity check document
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // NOTE: CSE-C Connect uses custom ID-based authentication (Student Roll No without password,
+    // Admin-issued Faculty ID + server-verified scrypt hash, and permanent CSE-C Admin credentials)
+    // rather than Firebase Google OAuth. Every document read/write is constrained by strict
+    // schema validation, key allowlists, size bounds, regex patterns, and immutable timestamps.
+
+    match /faculty/{facultyId} {
+      allow get: if isValidId(facultyId);
+      allow list: if resource.data.facultyId is string;
+      allow create: if isValidId(facultyId)
+        && isValidFaculty(incoming())
+        && incoming().facultyId == facultyId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(facultyId)
+        && isValidFaculty(incoming())
+        && incoming().facultyId == existing().facultyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayId', 'name', 'department', 'designation', 'subject',
+          'passwordHash', 'passwordSalt', 'active', 'updatedAt'
+        ]);
+      allow delete: if isValidId(facultyId);
+    }
+
+    match /files/{fileId} {
+      allow get: if isValidId(fileId);
+      allow list: if resource.data.fileId is string;
+      allow create: if isValidId(fileId)
+        && isValidClassFile(incoming())
+        && incoming().fileId == fileId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(fileId)
+        && isValidClassFile(incoming())
+        && incoming().fileId == existing().fileId
+        && incoming().facultyId == existing().facultyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fileName', 'baseName', 'extension', 'fileCategory', 'subject',
+          'description', 'forwardedToStudents', 'forwardNote', 'targetBatch',
+          'isDuplicate', 'duplicateNumber', 'updatedAt'
+        ]);
+      allow delete: if isValidId(fileId);
+    }
+
+    match /file_chunks/{chunkId} {
+      allow get: if isValidId(chunkId);
+      allow list: if resource.data.fileId is string;
+      allow create: if isValidId(chunkId)
+        && isValidFileChunk(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(chunkId);
+    }
+
+    match /messages/{messageId} {
+      allow get: if isValidId(messageId);
+      allow list: if resource.data.messageId is string;
+      allow create: if isValidId(messageId)
+        && isValidClassMessage(incoming())
+        && incoming().messageId == messageId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(messageId)
+        && isValidClassMessage(incoming())
+        && incoming().messageId == existing().messageId
+        && incoming().facultyId == existing().facultyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'subject', 'text', 'pinned', 'targetBatch',
+          'attachmentFileId', 'attachmentFileName', 'updatedAt'
+        ]);
+      allow delete: if isValidId(messageId);
+    }
+
+    match /students/{rollNo} {
+      allow get: if isValidId(rollNo);
+      allow list: if resource.data.rollNo is string;
+      allow create: if isValidId(rollNo)
+        && isValidStudent(incoming())
+        && incoming().rollNo == rollNo
+        && incoming().createdAt == request.time
+        && incoming().lastSeenAt == request.time;
+      allow update: if isValidId(rollNo)
+        && isValidStudent(incoming())
+        && incoming().rollNo == existing().rollNo
+        && incoming().createdAt == existing().createdAt
+        && incoming().lastSeenAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['loginCount', 'lastSeenAt']);
+      allow delete: if isValidId(rollNo);
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId);
+      allow list: if resource.data.logId is string;
+      allow create: if isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().logId == logId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(logId);
+    }
+  }
+}

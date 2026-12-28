@@ -1,0 +1,6 @@
+{
+  "name": "CSE-C Connect",
+  "description": "3D Computer Science & Engineering class communication portal with dedicated Student, Faculty, and Admin workspaces backed by Firebase Firestore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
