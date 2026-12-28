@@ -31,6 +31,7 @@ export interface SessionState {
   displayName: string;
   subject?: string;
   batch?: TargetBatch;
+  loginCount?: number;
 }
 
 export interface FacultyRecord {

@@ -58,6 +58,7 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<FileFilter>('all');
   const [toast, setToast] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<ClassFileRecord | null>(null);
 
   // Upload / New Forward File modal state
@@ -113,11 +114,19 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
     const unsubFiles = subscribeAllFiles(
       (list) => {
         setFiles(list);
+        setLoadError(null);
         setLoadingFiles(false);
       },
-      () => setLoadingFiles(false),
+      (err) => {
+        console.error('Failed to load files:', err);
+        setLoadError(err.message || 'Unable to load files from the database.');
+        setLoadingFiles(false);
+      },
     );
-    const unsubMsgs = subscribeMessages((list) => setMessages(list));
+    const unsubMsgs = subscribeMessages(
+      (list) => setMessages(list),
+      (err) => console.error('Failed to load messages:', err),
+    );
     return () => {
       unsubFiles();
       unsubMsgs();
@@ -419,6 +428,11 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
       </header>
 
       <main className="max-w-6xl mx-auto px-6 md:px-10 py-10">
+        {loadError && (
+          <div className="mb-6 px-5 py-3 rounded-xl bg-[#fdeee9] border border-[#f2c6b4] text-sm text-[#9a3412]">
+            Could not load files: {loadError}
+          </div>
+        )}
         {toast && (
           <div className="mb-6 flex items-center justify-between gap-4 px-5 py-3 rounded-xl bg-[#fef3c7] border border-[#f2d08b] text-sm font-medium text-[#7c2d12]">
             <span>{toast}</span>
@@ -970,7 +984,7 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
                     <p className="text-xs text-[#866750] mt-1">
                       {selectedFile
                         ? `${formatBytes(selectedFile.size)} · Ready to upload`
-                        : 'PDF, PPTX, DOCX, code files, images, ZIP (up to 3.5 MB stored directly)'}
+                        : 'PDF, PPTX, DOCX, code files, images, ZIP (up to 6 MB stored directly)'}
                     </p>
                   </button>
                 </div>

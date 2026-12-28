@@ -79,7 +79,7 @@ service cloud.firestore {
         && isStr(data.facultyId, 1, 64)
         && isStr(data.facultyName, 1, 80)
         && data.storageMode in ['firestore', 'chunked', 'external', 'none']
-        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 12
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20
         && isStr(data.externalUrl, 0, 1000) && isSafeUrl(data.externalUrl)
         && data.forwardedToStudents is bool
         && isStr(data.forwardNote, 0, 300)
@@ -95,7 +95,7 @@ service cloud.firestore {
       return data.keys().hasAll(['fileId', 'index', 'data', 'createdAt'])
         && data.keys().hasOnly(['fileId', 'index', 'data', 'createdAt'])
         && isValidId(data.fileId)
-        && data.index is int && data.index >= 0 && data.index <= 11
+        && data.index is int && data.index >= 0 && data.index <= 19
         && isStr(data.data, 1, 550000)
         && data.createdAt is timestamp;
     }
@@ -147,6 +147,10 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isBoundedList() {
+      return request.query.limit != null && request.query.limit <= 200;
+    }
+
     // Startup connectivity check document
     match /test/connection {
       allow get: if true;
@@ -156,11 +160,12 @@ service cloud.firestore {
     // NOTE: CSE-C Connect uses custom ID-based authentication (Student Roll No without password,
     // Admin-issued Faculty ID + server-verified scrypt hash, and permanent CSE-C Admin credentials)
     // rather than Firebase Google OAuth. Every document read/write is constrained by strict
-    // schema validation, key allowlists, size bounds, regex patterns, and immutable timestamps.
+    // schema validation, key allowlists, size bounds, regex patterns, bounded list queries, and
+    // immutable timestamps.
 
     match /faculty/{facultyId} {
       allow get: if isValidId(facultyId);
-      allow list: if resource.data.facultyId is string;
+      allow list: if isBoundedList();
       allow create: if isValidId(facultyId)
         && isValidFaculty(incoming())
         && incoming().facultyId == facultyId
@@ -180,7 +185,7 @@ service cloud.firestore {
 
     match /files/{fileId} {
       allow get: if isValidId(fileId);
-      allow list: if resource.data.fileId is string;
+      allow list: if isBoundedList();
       allow create: if isValidId(fileId)
         && isValidClassFile(incoming())
         && incoming().fileId == fileId
@@ -202,7 +207,7 @@ service cloud.firestore {
 
     match /file_chunks/{chunkId} {
       allow get: if isValidId(chunkId);
-      allow list: if resource.data.fileId is string;
+      allow list: if resource.data.fileId is string && isBoundedList();
       allow create: if isValidId(chunkId)
         && isValidFileChunk(incoming())
         && incoming().createdAt == request.time;
@@ -212,7 +217,7 @@ service cloud.firestore {
 
     match /messages/{messageId} {
       allow get: if isValidId(messageId);
-      allow list: if resource.data.messageId is string;
+      allow list: if isBoundedList();
       allow create: if isValidId(messageId)
         && isValidClassMessage(incoming())
         && incoming().messageId == messageId
@@ -233,7 +238,7 @@ service cloud.firestore {
 
     match /students/{rollNo} {
       allow get: if isValidId(rollNo);
-      allow list: if resource.data.rollNo is string;
+      allow list: if isBoundedList();
       allow create: if isValidId(rollNo)
         && isValidStudent(incoming())
         && incoming().rollNo == rollNo
@@ -250,7 +255,7 @@ service cloud.firestore {
 
     match /audit_logs/{logId} {
       allow get: if isValidId(logId);
-      allow list: if resource.data.logId is string;
+      allow list: if isBoundedList();
       allow create: if isValidId(logId)
         && isValidAuditLog(incoming())
         && incoming().logId == logId

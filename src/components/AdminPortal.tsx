@@ -18,7 +18,9 @@ import {
 } from 'lucide-react';
 import { hashFacultyPasswordApi } from '../lib/authApi';
 import {
+  clearAllAuditLogs,
   createFacultyAccount,
+  deleteAuditLog,
   deleteClassFile,
   deleteFacultyAccount,
   deleteMessage,
@@ -78,6 +80,9 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
   // Delete confirms
   const [deletingFaculty, setDeletingFaculty] = useState<FacultyRecord | null>(null);
   const [deletingFile, setDeletingFile] = useState<ClassFileRecord | null>(null);
+  const [deletingLogId, setDeletingLogId] = useState<string | null>(null);
+  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
+  const [clearingLogs, setClearingLogs] = useState(false);
 
   const showToast = (text: string) => {
     setToast(text);
@@ -85,11 +90,15 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
   };
 
   useEffect(() => {
-    const u1 = subscribeFaculty(setFacultyList);
-    const u2 = subscribeAllFiles(setFiles);
-    const u3 = subscribeMessages(setMessages);
-    const u4 = subscribeStudents(setStudents);
-    const u5 = subscribeAuditLogs(setLogs);
+    const onErr = (label: string) => (err: Error) => {
+      console.error(`AdminPortal failed to load ${label}:`, err);
+      showToast(`Unable to load ${label}: ${err.message}`);
+    };
+    const u1 = subscribeFaculty(setFacultyList, onErr('faculty'));
+    const u2 = subscribeAllFiles(setFiles, onErr('files'));
+    const u3 = subscribeMessages(setMessages, onErr('messages'));
+    const u4 = subscribeStudents(setStudents, onErr('students'));
+    const u5 = subscribeAuditLogs(setLogs, onErr('activity logs'));
     return () => {
       u1();
       u2();
@@ -238,6 +247,35 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
     showToast('Deleted broadcast message.');
   };
 
+  const handleDeleteLog = async (logId: string) => {
+    setDeletingLogId(logId);
+    try {
+      await deleteAuditLog(logId);
+      showToast('Deleted activity log entry.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to delete activity log entry.');
+    } finally {
+      setDeletingLogId(null);
+    }
+  };
+
+  const handleConfirmClearLogs = async () => {
+    setClearingLogs(true);
+    try {
+      const removed = await clearAllAuditLogs();
+      setConfirmClearLogs(false);
+      showToast(
+        removed === 0
+          ? 'Activity log is already empty.'
+          : `Cleared ${removed} activity ${removed === 1 ? 'entry' : 'entries'}.`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to clear activity logs.');
+    } finally {
+      setClearingLogs(false);
+    }
+  };
+
   const filteredFaculty = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return facultyList;
@@ -282,6 +320,11 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
       '25X': students.filter((s) => s.batch === '25X').length,
     };
   }, [students]);
+
+  const totalStudentLogins = useMemo(
+    () => students.reduce((sum, s) => sum + (s.loginCount || 0), 0),
+    [students],
+  );
 
   return (
     <div className="min-h-screen bg-[#080f1e] text-slate-100 flex flex-col lg:flex-row">
@@ -390,7 +433,7 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
 
           {section === 'overview' && (
             <>
-              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+              <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-4">
                 {[
                   { label: 'Faculty IDs', value: facultyList.length, tone: 'text-sky-400' },
                   {
@@ -410,6 +453,7 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                     tone: 'text-amber-400',
                   },
                   { label: 'Students', value: students.length, tone: 'text-sky-400' },
+                  { label: 'Student Logins', value: totalStudentLogins, tone: 'text-sky-300' },
                 ].map((metric) => (
                   <div
                     key={metric.label}
@@ -747,15 +791,24 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
 
           {section === 'students' && (
             <section className="space-y-5">
-              <div className="relative max-w-md">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search student College ID or batch…"
-                  className="w-full pl-10 pr-4 py-2 text-sm bg-[#0f182a] border border-slate-700 rounded-lg text-slate-100 placeholder-slate-500 outline-none focus:border-sky-400"
-                />
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="relative flex-1 max-w-md">
+                  <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search student College ID or batch…"
+                    className="w-full pl-10 pr-4 py-2 text-sm bg-[#0f182a] border border-slate-700 rounded-lg text-slate-100 placeholder-slate-500 outline-none focus:border-sky-400"
+                  />
+                </div>
+                <p className="text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                  <span className="font-semibold text-white">{students.length}</span>{' '}
+                  {students.length === 1 ? 'student' : 'students'}
+                  <span aria-hidden="true"> · </span>
+                  <span className="font-semibold text-sky-300">{totalStudentLogins}</span>{' '}
+                  total {totalStudentLogins === 1 ? 'login' : 'logins'}
+                </p>
               </div>
 
               {filteredStudents.length === 0 ? (
@@ -769,7 +822,8 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                       <tr>
                         <th className="py-3.5 px-5 font-medium">College ID</th>
                         <th className="py-3.5 px-5 font-medium">Batch</th>
-                        <th className="py-3.5 px-5 font-medium">Sign-Ins</th>
+                        <th className="py-3.5 px-5 font-medium">Times Logged In</th>
+                        <th className="py-3.5 px-5 font-medium">First Login</th>
                         <th className="py-3.5 px-5 font-medium">Last Active</th>
                       </tr>
                     </thead>
@@ -780,8 +834,11 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                             {s.rollNo}
                           </td>
                           <td className="py-3.5 px-5 font-mono-tabular text-sky-300">{s.batch}</td>
-                          <td className="py-3.5 px-5 tabular-nums text-slate-300">
-                            {s.loginCount}
+                          <td className="py-3.5 px-5 tabular-nums font-medium text-emerald-300">
+                            {s.loginCount} {s.loginCount === 1 ? 'login' : 'logins'}
+                          </td>
+                          <td className="py-3.5 px-5 text-slate-400">
+                            {formatShortDate(s.createdAt)}
                           </td>
                           <td className="py-3.5 px-5 text-slate-400">
                             {formatTimestamp(s.lastSeenAt)}
@@ -796,24 +853,60 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
           )}
 
           {section === 'logs' && (
-            <section className="rounded-xl bg-[#0f182a] border border-slate-800 divide-y divide-slate-800/80">
-              {logs.length === 0 ? (
-                <p className="p-12 text-center text-sm text-slate-400">No activity recorded yet.</p>
-              ) : (
-                logs.map((log) => (
-                  <div key={log.logId} className="px-5 py-3.5 flex items-start justify-between gap-4">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-white">{log.action}</p>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        {log.actorName} ({log.actorRole}) · {log.details}
-                      </p>
+            <section className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-slate-400 tabular-nums">
+                  {logs.length} activity {logs.length === 1 ? 'entry' : 'entries'}
+                </p>
+                <button
+                  type="button"
+                  disabled={logs.length === 0 || clearingLogs}
+                  onClick={() => setConfirmClearLogs(true)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-red-200 bg-red-950/60 hover:bg-red-900/70 border border-red-800/70 rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap self-start sm:self-auto"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Clear All Logs
+                </button>
+              </div>
+
+              <div className="rounded-xl bg-[#0f182a] border border-slate-800 divide-y divide-slate-800/80">
+                {logs.length === 0 ? (
+                  <p className="p-12 text-center text-sm text-slate-400">No activity recorded yet.</p>
+                ) : (
+                  logs.map((log) => (
+                    <div
+                      key={log.logId}
+                      className="px-5 py-3.5 flex items-start justify-between gap-4 hover:bg-slate-800/25"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-white">{log.action}</p>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          {log.actorName} ({log.actorRole}) · {log.details}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="text-xs font-mono-tabular text-slate-500 whitespace-nowrap">
+                          {formatTimestamp(log.createdAt)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLog(log.logId)}
+                          disabled={deletingLogId === log.logId}
+                          className="p-1.5 text-red-400 hover:bg-red-950/60 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                          aria-label={`Delete activity log: ${log.action}`}
+                          title="Delete log entry"
+                        >
+                          {deletingLogId === log.logId ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
                     </div>
-                    <span className="text-xs font-mono-tabular text-slate-500 whitespace-nowrap shrink-0">
-                      {formatTimestamp(log.createdAt)}
-                    </span>
-                  </div>
-                ))
-              )}
+                  ))
+                )}
+              </div>
             </section>
           )}
         </main>
@@ -1027,6 +1120,47 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                 className="px-4 py-2 text-sm font-semibold text-white bg-red-600 hover:bg-red-500 rounded-lg cursor-pointer"
               >
                 Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Clear All Logs */}
+      {confirmClearLogs && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75"
+          onClick={() => !clearingLogs && setConfirmClearLogs(false)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-[#0f182a] border border-slate-700 p-6 shadow-2xl"
+          >
+            <h2 className="font-display text-lg font-semibold text-white">
+              Clear all activity logs?
+            </h2>
+            <p className="mt-2 text-sm text-slate-400">
+              This will permanently delete all recorded activity log entries from the database.
+            </p>
+            <div className="mt-6 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                disabled={clearingLogs}
+                onClick={() => setConfirmClearLogs(false)}
+                className="px-4 py-2 text-sm text-slate-300 hover:bg-slate-800 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={clearingLogs}
+                onClick={handleConfirmClearLogs}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-red-600 hover:bg-red-500 rounded-lg cursor-pointer disabled:opacity-60"
+              >
+                {clearingLogs && <Loader2 className="w-4 h-4 animate-spin" />}
+                Clear All
               </button>
             </div>
           </div>

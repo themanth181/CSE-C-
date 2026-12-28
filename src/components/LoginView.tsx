@@ -130,15 +130,15 @@ export function LoginView({ mode, onBack, onSwitch, onAuthenticated }: LoginView
           return;
         }
         const session = await loginStudentApi(rollCheck.normalized);
-        await recordStudentLogin(rollCheck.normalized, rollCheck.batch);
+        const loginCount = await recordStudentLogin(rollCheck.normalized, rollCheck.batch);
         await logAudit({
           actorRole: 'student',
           actorId: rollCheck.normalized,
           actorName: rollCheck.normalized,
           action: 'Student signed in',
-          details: `Batch ${rollCheck.batch}`,
+          details: `Batch ${rollCheck.batch} · Login #${loginCount}`,
         });
-        onAuthenticated(session);
+        onAuthenticated({ ...session, loginCount });
         return;
       }
 

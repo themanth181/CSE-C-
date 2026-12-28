@@ -34,7 +34,7 @@ import {
 } from './types';
 
 const CHUNK_SIZE = 420_000; // characters of base64 per Firestore chunk doc (safe < 1MB limit)
-const MAX_CHUNKS = 12; // ~3.7 MB max binary file stored directly in Firestore
+const MAX_CHUNKS = 20; // ~6 MB max binary file stored directly in Firestore
 
 // ---------------- Audit Logs ----------------
 
@@ -80,6 +80,35 @@ export function subscribeAuditLogs(
       else handleFirestoreError(error, OperationType.LIST, path);
     },
   );
+}
+
+export async function deleteAuditLog(logId: string): Promise<void> {
+  const path = `audit_logs/${logId}`;
+  try {
+    await deleteDoc(doc(db, 'audit_logs', logId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllAuditLogs(): Promise<number> {
+  const path = 'audit_logs';
+  let deleted = 0;
+  try {
+    // Delete bounded pages of up to 200 docs so Firestore list rules stay satisfied
+    for (let pass = 0; pass < 25; pass++) {
+      const snap = await getDocs(query(collection(db, path), limit(200)));
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      deleted += snap.size;
+      if (snap.size < 200) break;
+    }
+    return deleted;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 // ---------------- Faculty Management ----------------
@@ -240,7 +269,10 @@ export async function deleteFacultyAccount(faculty: FacultyRecord, adminId: stri
 
 // ---------------- Student Roster ----------------
 
-export async function recordStudentLogin(rollNo: string, batch: '23X' | '24X' | '25X'): Promise<void> {
+export async function recordStudentLogin(
+  rollNo: string,
+  batch: '23X' | '24X' | '25X',
+): Promise<number> {
   const path = `students/${rollNo}`;
   try {
     const ref = doc(db, 'students', rollNo);
@@ -253,13 +285,15 @@ export async function recordStudentLogin(rollNo: string, batch: '23X' | '24X' | 
         createdAt: serverTimestamp(),
         lastSeenAt: serverTimestamp(),
       });
-    } else {
-      const current = snap.data() as StudentRecord;
-      await updateDoc(ref, {
-        loginCount: Math.min((current.loginCount || 0) + 1, 100000),
-        lastSeenAt: serverTimestamp(),
-      });
+      return 1;
     }
+    const current = snap.data() as StudentRecord;
+    const nextCount = Math.min((current.loginCount || 0) + 1, 100000);
+    await updateDoc(ref, {
+      loginCount: nextCount,
+      lastSeenAt: serverTimestamp(),
+    });
+    return nextCount;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -432,12 +466,15 @@ export async function uploadClassFile(params: {
 
   if (params.file) {
     const f = params.file;
+    if (f.size === 0) {
+      throw new Error('The selected file is empty (0 bytes). Please choose a valid file.');
+    }
     const rawBuf = await f.arrayBuffer();
     const base64 = arrayBufferToBase64(rawBuf);
     const totalChunks = Math.ceil(base64.length / CHUNK_SIZE);
     if (totalChunks > MAX_CHUNKS) {
       throw new Error(
-        'File exceeds the 3.5 MB direct database limit. Please upload a smaller file or share a Drive/Cloud link instead.',
+        'File exceeds the 6 MB direct database limit. Please upload a smaller file or use Share Cloud Link instead.',
       );
     }
     base64Chunks = [];
@@ -470,21 +507,20 @@ export async function uploadClassFile(params: {
   });
 
   const fileCategory: FileCategory = inferFileCategory(extension, mimeType, storageMode === 'external');
+  const uploadedChunkIds: string[] = [];
 
   try {
-    // Upload chunks first so metadata never references missing chunks
-    if (base64Chunks.length > 0) {
-      const batch = writeBatch(db);
-      base64Chunks.forEach((chunkData, idx) => {
-        const chunkId = `${fileId}_${idx}`;
-        batch.set(doc(db, 'file_chunks', chunkId), {
-          fileId,
-          index: idx,
-          data: chunkData,
-          createdAt: serverTimestamp(),
-        });
+    // Upload chunks sequentially in small documents so metadata never references missing chunks
+    // and large files never exceed single-batch request limits.
+    for (let idx = 0; idx < base64Chunks.length; idx++) {
+      const chunkId = `${fileId}_${idx}`;
+      await setDoc(doc(db, 'file_chunks', chunkId), {
+        fileId,
+        index: idx,
+        data: base64Chunks[idx],
+        createdAt: serverTimestamp(),
       });
-      await batch.commit();
+      uploadedChunkIds.push(chunkId);
     }
 
     await setDoc(doc(db, 'files', fileId), {
@@ -531,6 +567,10 @@ export async function uploadClassFile(params: {
       duplicateNumber: dup.duplicateNumber,
     };
   } catch (error) {
+    // Clean up any chunks written before metadata failed
+    await Promise.allSettled(
+      uploadedChunkIds.map((cid) => deleteDoc(doc(db, 'file_chunks', cid))),
+    );
     handleFirestoreError(error, OperationType.CREATE, `files/${fileId}`);
   }
 }
@@ -549,24 +589,28 @@ export async function duplicateClassFile(params: {
     existingFiles: params.existingFiles,
   });
 
+  const copiedChunkIds: string[] = [];
+
   try {
-    // Copy chunks if stored in Firestore
+    // Copy chunks sequentially if stored in Firestore
     if (params.source.chunkCount > 0) {
       const srcChunksSnap = await getDocs(
         query(collection(db, 'file_chunks'), where('fileId', '==', params.source.fileId), limit(MAX_CHUNKS)),
       );
       if (!srcChunksSnap.empty) {
-        const batch = writeBatch(db);
-        srcChunksSnap.docs.forEach((cDoc) => {
-          const chunk = cDoc.data() as { index: number; data: string };
-          batch.set(doc(db, 'file_chunks', `${newFileId}_${chunk.index}`), {
+        const ordered = srcChunksSnap.docs
+          .map((d) => d.data() as { index: number; data: string })
+          .sort((a, b) => a.index - b.index);
+        for (const chunk of ordered) {
+          const chunkId = `${newFileId}_${chunk.index}`;
+          await setDoc(doc(db, 'file_chunks', chunkId), {
             fileId: newFileId,
             index: chunk.index,
             data: chunk.data,
             createdAt: serverTimestamp(),
           });
-        });
-        await batch.commit();
+          copiedChunkIds.push(chunkId);
+        }
       }
     }
 
@@ -583,7 +627,7 @@ export async function duplicateClassFile(params: {
       facultyId: params.actorId.slice(0, 64),
       facultyName: params.actorName.slice(0, 80),
       storageMode: params.source.storageMode,
-      chunkCount: params.source.chunkCount,
+      chunkCount: copiedChunkIds.length,
       externalUrl: params.source.externalUrl,
       forwardedToStudents: false,
       forwardNote: params.source.forwardNote,
@@ -605,6 +649,9 @@ export async function duplicateClassFile(params: {
 
     return { fileId: newFileId, fileName: dup.fileName };
   } catch (error) {
+    await Promise.allSettled(
+      copiedChunkIds.map((cid) => deleteDoc(doc(db, 'file_chunks', cid))),
+    );
     handleFirestoreError(error, OperationType.CREATE, `files/${newFileId}`);
   }
 }

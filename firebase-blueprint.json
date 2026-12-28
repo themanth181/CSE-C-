@@ -201,7 +201,7 @@
     },
     "FileChunk": {
       "title": "FileChunk",
-      "description": "Base64 content chunk belonging to a ClassFile document.",
+      "description": "Base64 content chunk belonging to a ClassFile document (up to 20 chunks / ~6 MB).",
       "type": "object",
       "properties": {
         "fileId": {
