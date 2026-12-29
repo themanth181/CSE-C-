@@ -3,10 +3,6 @@ import {
   ArrowRight,
   BookOpen,
   Compass,
-  Menu,
-  Shield,
-  UserCheck,
-  X,
 } from 'lucide-react';
 import { CseHero3D, type CameraPreset } from './CseHero3D';
 import type { PortalRoute } from '../lib/types';
@@ -17,7 +13,6 @@ interface HomePageProps {
 
 export function HomePage({ onNavigate }: HomePageProps) {
   const [preset, setPreset] = useState<CameraPreset>('hero');
-  const [cornerOpen, setCornerOpen] = useState(false);
 
   return (
     <div className="relative min-h-screen w-full overflow-hidden bg-[#070b14] text-slate-100 select-none">
@@ -160,74 +155,6 @@ export function HomePage({ onNavigate }: HomePageProps) {
             {item.label}
           </button>
         ))}
-      </div>
-
-      {/* Corner Floating ("Flow") Menu for Faculty & Admin Login (explicitly requested by user) */}
-      <div className="fixed bottom-6 right-6 md:right-12 z-30 flex flex-col items-end gap-3">
-        {cornerOpen && (
-          <div className="flex flex-col gap-2 w-60 p-2 rounded-xl bg-[#0e1729]/96 border border-slate-700 shadow-2xl">
-            <button
-              type="button"
-              onClick={() => {
-                setCornerOpen(false);
-                onNavigate('faculty-login');
-              }}
-              className="flex items-center gap-3 w-full px-3.5 py-3 text-left rounded-lg bg-amber-50/10 hover:bg-amber-400/20 border border-amber-300/25 transition-colors cursor-pointer"
-            >
-              <span className="flex items-center justify-center w-9 h-9 rounded-lg bg-amber-400/20 text-amber-300 shrink-0">
-                <UserCheck className="w-4 h-4" />
-              </span>
-              <span className="min-w-0">
-                <span className="block text-sm font-semibold text-white whitespace-nowrap">
-                  Faculty Portal
-                </span>
-                <span className="block text-xs text-slate-300 whitespace-nowrap">
-                  ID &amp; Password Login
-                </span>
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setCornerOpen(false);
-                onNavigate('admin-login');
-              }}
-              className="flex items-center gap-3 w-full px-3.5 py-3 text-left rounded-lg bg-sky-50/10 hover:bg-sky-400/20 border border-sky-300/25 transition-colors cursor-pointer"
-            >
-              <span className="flex items-center justify-center w-9 h-9 rounded-lg bg-sky-400/20 text-sky-300 shrink-0">
-                <Shield className="w-4 h-4" />
-              </span>
-              <span className="min-w-0">
-                <span className="block text-sm font-semibold text-white whitespace-nowrap">
-                  Admin Console
-                </span>
-                <span className="block text-xs text-slate-300 whitespace-nowrap">
-                  CSE-C Management
-                </span>
-              </span>
-            </button>
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={() => setCornerOpen((prev) => !prev)}
-          aria-expanded={cornerOpen}
-          className="inline-flex items-center gap-2.5 px-4 py-3 text-sm font-semibold rounded-xl bg-[#111c33] hover:bg-[#182847] text-white border border-slate-600/80 shadow-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
-        >
-          {cornerOpen ? (
-            <>
-              <X className="w-4 h-4 text-amber-300" />
-              Close Menu
-            </>
-          ) : (
-            <>
-              <Menu className="w-4 h-4 text-amber-300" />
-              Faculty &amp; Admin
-            </>
-          )}
-        </button>
       </div>
     </div>
   );

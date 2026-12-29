@@ -27,9 +27,17 @@ export interface DriveConnectionState {
   quota: DriveStorageQuota;
 }
 
-const provider = new GoogleAuthProvider();
-DRIVE_SCOPES.forEach((scope) => provider.addScope(scope));
-provider.setCustomParameters({ prompt: 'select_account' });
+function createDriveProvider(): GoogleAuthProvider {
+  const driveProvider = new GoogleAuthProvider();
+  DRIVE_SCOPES.forEach((scope) => driveProvider.addScope(scope));
+  // Always show account chooser AND Drive consent checkbox so switching accounts
+  // never silently reuses a missing/partial permission grant.
+  driveProvider.setCustomParameters({
+    prompt: 'select_account consent',
+    include_granted_scopes: 'false',
+  });
+  return driveProvider;
+}
 
 // Strictly in-memory token cache (never persisted to localStorage or sessionStorage)
 let cachedAccessToken: string | null = null;
@@ -92,8 +100,66 @@ function parseQuota(raw: Record<string, string | undefined> | undefined): DriveS
   };
 }
 
+async function parseDriveApiError(res: Response, fallback: string): Promise<Error> {
+  const rawText = await res.text().catch(() => '');
+  let apiMessage = '';
+  let reason = '';
+  let status = '';
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: {
+        message?: string;
+        status?: string;
+        errors?: { reason?: string; message?: string }[];
+      };
+    };
+    apiMessage = parsed?.error?.message || '';
+    status = parsed?.error?.status || '';
+    reason = parsed?.error?.errors?.[0]?.reason || '';
+  } catch {
+    apiMessage = rawText.slice(0, 160);
+  }
+
+  if (res.status === 401) {
+    clearDriveToken();
+    return new DriveAuthError('Google Drive session expired. Please reconnect your Google account.');
+  }
+
+  if (res.status === 403) {
+    const combined = `${reason} ${status} ${apiMessage}`.toLowerCase();
+    if (
+      combined.includes('access_token_scope_insufficient') ||
+      combined.includes('insufficientpermissions') ||
+      combined.includes('insufficient authentication scopes')
+    ) {
+      clearDriveToken();
+      return new DriveAuthError(
+        'Google Drive permission was not granted for this account. Click Sign in with Google again and make sure to allow access to Google Drive.',
+      );
+    }
+    if (combined.includes('accessnotconfigured') || combined.includes('servicedisabled') || combined.includes('has not been used')) {
+      return new Error(
+        'Google Drive API is not enabled for this app project (fiery-academy-g8spf). Enable the Google Drive API in Google Cloud Console and try again.',
+      );
+    }
+    if (combined.includes('domain') || combined.includes('admin') || combined.includes('policy')) {
+      clearDriveToken();
+      return new DriveAuthError(
+        `This Google account restricts external Drive access (${apiMessage || reason || 'blocked by admin policy'}). Try a personal Gmail account or ask your Google Workspace admin to allow this app.`,
+      );
+    }
+    clearDriveToken();
+    return new DriveAuthError(
+      `Google Drive denied access for this account (${apiMessage || reason || '403 Forbidden'}). Make sure Drive permission is allowed and retry.`,
+    );
+  }
+
+  return new Error(`${fallback} (${res.status})${apiMessage ? `: ${apiMessage.slice(0, 140)}` : ''}`);
+}
+
 export async function fetchDriveAccountAndQuota(
   accessToken: string,
+  options?: { updateCache?: boolean },
 ): Promise<DriveConnectionState> {
   const res = await fetch(
     `${DRIVE_API_BASE}/about?fields=user(displayName,emailAddress,photoLink),storageQuota(limit,usage,usageInDrive,usageInDriveTrash)`,
@@ -101,13 +167,8 @@ export async function fetchDriveAccountAndQuota(
       headers: { Authorization: `Bearer ${accessToken}` },
     },
   );
-  if (res.status === 401 || res.status === 403) {
-    clearDriveToken();
-    throw new DriveAuthError();
-  }
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Could not read Google Drive storage (${res.status}): ${errText.slice(0, 140)}`);
+    throw await parseDriveApiError(res, 'Could not read Google Drive storage');
   }
   const data = (await res.json()) as {
     user?: { displayName?: string; emailAddress?: string; photoLink?: string };
@@ -122,7 +183,9 @@ export async function fetchDriveAccountAndQuota(
     },
     quota: parseQuota(data.storageQuota),
   };
-  cachedConnection = state;
+  if (options?.updateCache !== false) {
+    cachedConnection = state;
+  }
   return state;
 }
 
@@ -144,7 +207,7 @@ function formatDriveAuthError(err: unknown, elapsedMs: number): Error {
         );
       }
       return new Error(
-        'The Google sign-in window closed before finishing. Keep the popup open until sign-in completes. If Google showed "Access blocked" or "App isn\'t verified", make sure your Gmail is added as a test user in Google Cloud Console (project fiery-academy-g8spf) or click Advanced → Continue.',
+        'The Google sign-in window closed before finishing. If another Google account showed "Access blocked" or "has not completed the Google verification process", add that email under Test Users (or click Publish App) on the OAuth Consent Screen in Google Cloud Console for project fiery-academy-g8spf.',
       );
     case 'auth/popup-blocked':
       return new Error(
@@ -159,8 +222,14 @@ function formatDriveAuthError(err: unknown, elapsedMs: number): Error {
         `This domain (${window.location.hostname}) is not authorized for Google Sign-In. Add it under Firebase Authentication → Settings → Authorized domains.`,
       );
     case 'auth/operation-not-allowed':
+    case 'auth/admin-restricted-operation':
       return new Error(
-        'Google Sign-In is disabled in Firebase Authentication. Enable the Google provider in Firebase Console.',
+        'Google Sign-In is disabled or restricted in Firebase Authentication. Check Firebase Console → Authentication → Sign-in method.',
+      );
+    case 'auth/account-exists-with-different-credential':
+    case 'auth/credential-already-in-use':
+      return new Error(
+        'That Google account is linked with a different sign-in method. Disconnect first and sign in again with that account.',
       );
     case 'auth/web-storage-unsupported':
       return new Error(
@@ -170,6 +239,10 @@ function formatDriveAuthError(err: unknown, elapsedMs: number): Error {
       return new Error('Network error while connecting to Google. Check your connection and retry.');
     case 'auth/user-disabled':
       return new Error('This Google account has been disabled in Firebase Authentication.');
+    case 'auth/internal-error':
+      return new Error(
+        'Google Sign-In returned an internal error. Make sure third-party cookies are allowed and try switching accounts again.',
+      );
     default:
       if (err instanceof Error && err.message) {
         return err;
@@ -188,16 +261,23 @@ export async function connectGoogleDrive(): Promise<{
   isSigningIn = true;
   const startedAt = Date.now();
   try {
+    const provider = createDriveProvider();
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
+      clearDriveToken();
       throw new Error(
-        'Google did not grant Drive access. Please click Allow on the Google Drive permission screen and try again.',
+        'Google did not grant Drive access for that account. Sign in again and make sure the Google Drive permission checkbox is checked.',
       );
     }
-    cachedAccessToken = credential.accessToken;
-    const connection = await fetchDriveAccountAndQuota(cachedAccessToken);
-    return { token: cachedAccessToken, connection };
+    const newToken = credential.accessToken;
+    // Clear previous cached account before validating the new token so onAuthStateChanged
+    // never briefly renders the previous Drive account while switching.
+    clearDriveToken();
+    const connection = await fetchDriveAccountAndQuota(newToken, { updateCache: false });
+    cachedAccessToken = newToken;
+    cachedConnection = connection;
+    return { token: newToken, connection };
   } catch (err) {
     throw formatDriveAuthError(err, Date.now() - startedAt);
   } finally {
@@ -220,12 +300,8 @@ async function getOrCreateClassFolder(accessToken: string): Promise<string> {
       headers: { Authorization: `Bearer ${accessToken}` },
     },
   );
-  if (searchRes.status === 401) {
-    clearDriveToken();
-    throw new DriveAuthError();
-  }
   if (!searchRes.ok) {
-    throw new Error('Unable to access your Google Drive folder.');
+    throw await parseDriveApiError(searchRes, 'Unable to access your Google Drive folder');
   }
   const found = (await searchRes.json()) as { files?: { id: string; name: string }[] };
   if (found.files && found.files.length > 0) {
@@ -243,12 +319,11 @@ async function getOrCreateClassFolder(accessToken: string): Promise<string> {
       mimeType: 'application/vnd.google-apps.folder',
     }),
   });
-  if (createRes.status === 401) {
-    clearDriveToken();
-    throw new DriveAuthError();
-  }
   if (!createRes.ok) {
-    throw new Error('Could not create the CSE-C Class Files folder in Google Drive.');
+    throw await parseDriveApiError(
+      createRes,
+      'Could not create the CSE-C Class Files folder in Google Drive',
+    );
   }
   const created = (await createRes.json()) as { id: string };
   return created.id;
@@ -293,13 +368,8 @@ export async function uploadFileToGoogleDrive(params: {
       }),
     },
   );
-  if (initRes.status === 401) {
-    clearDriveToken();
-    throw new DriveAuthError();
-  }
   if (!initRes.ok) {
-    const errText = await initRes.text().catch(() => '');
-    throw new Error(`Google Drive rejected the upload (${initRes.status}): ${errText.slice(0, 140)}`);
+    throw await parseDriveApiError(initRes, 'Google Drive rejected the upload');
   }
 
   const uploadUrl = initRes.headers.get('Location');
@@ -314,13 +384,8 @@ export async function uploadFileToGoogleDrive(params: {
     },
     body: file,
   });
-  if (putRes.status === 401) {
-    clearDriveToken();
-    throw new DriveAuthError();
-  }
   if (!putRes.ok) {
-    const errText = await putRes.text().catch(() => '');
-    throw new Error(`Upload to Google Drive failed (${putRes.status}): ${errText.slice(0, 140)}`);
+    throw await parseDriveApiError(putRes, 'Upload to Google Drive failed');
   }
 
   const uploaded = (await putRes.json()) as {

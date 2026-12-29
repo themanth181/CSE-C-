@@ -130,7 +130,7 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
   const [driveRefreshing, setDriveRefreshing] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
 
-  // Admin Upload to My Drive modal
+  // Admin Upload modal (Google Drive)
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadName, setUploadName] = useState('');
@@ -186,6 +186,9 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
       setDriveConn(connection);
       showToast(`Connected Admin Google Drive (${connection.account.email}).`);
     } catch (err) {
+      if (!getDriveAccessToken()) {
+        setDriveConn(null);
+      }
       setDriveError(
         err instanceof Error
           ? err.message
@@ -229,13 +232,14 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
   const handleAdminDriveUpload = async (e: FormEvent) => {
     e.preventDefault();
     setUploadError('');
+    if (!uploadFile) {
+      setUploadError('Choose a file to upload.');
+      return;
+    }
+
     const token = getDriveAccessToken();
     if (!token) {
       setUploadError('Connect your Google Drive account first using Sign in with Google.');
-      return;
-    }
-    if (!uploadFile) {
-      setUploadError('Choose a file to upload.');
       return;
     }
     setUploadingDrive(true);
@@ -983,6 +987,7 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                   type="button"
                   onClick={() => {
                     setUploadError('');
+                    setDriveError(null);
                     setUploadOpen(true);
                   }}
                   className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg cursor-pointer whitespace-nowrap self-start sm:self-auto"
@@ -1035,6 +1040,12 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                                   : `Forwarded (${file.targetBatch} IDs)`
                                 : 'Draft'}
                             </span>
+                            {file.storageMode === 'external' && isGoogleDriveUrl(file.externalUrl) && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-sky-400 font-medium">Google Drive</span>
+                              </>
+                            )}
                             {file.isDuplicate && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -1231,34 +1242,32 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
           )}
           {section === 'storage' && (
             <section className="space-y-6">
-              {/* Admin Google Drive Storage Card */}
-              <div className="space-y-3">
-                <GoogleDriveConnectCard
-                  theme="admin"
-                  connection={driveConn}
-                  connecting={driveConnecting}
-                  refreshing={driveRefreshing}
-                  error={uploadOpen ? null : driveError}
-                  onConnect={handleConnectDrive}
-                  onDisconnect={handleDisconnectDrive}
-                  onRefresh={handleRefreshDrive}
-                  heading="Admin Google Drive Storage"
-                  description="Connect your Google account so Admin uploads go straight to your personal Google Drive (15 GB free) inside the CSE-C Class Files folder."
-                />
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUploadError('');
-                      setDriveError(null);
-                      setUploadOpen(true);
-                    }}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg cursor-pointer"
-                  >
-                    <Upload className="w-4 h-4" />
-                    Upload File to My Drive
-                  </button>
-                </div>
+              {/* Admin Google Drive Storage */}
+              <GoogleDriveConnectCard
+                theme="admin"
+                connection={driveConn}
+                connecting={driveConnecting}
+                refreshing={driveRefreshing}
+                error={uploadOpen ? null : driveError}
+                onConnect={handleConnectDrive}
+                onDisconnect={handleDisconnectDrive}
+                onRefresh={handleRefreshDrive}
+                heading="Admin Google Drive Storage"
+                description="Connect your Google account so Admin uploads go straight to your personal Google Drive (15 GB free) inside the CSE-C Class Files folder."
+              />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUploadError('');
+                    setDriveError(null);
+                    setUploadOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  Upload File to My Drive
+                </button>
               </div>
 
               {/* Primary Remaining Space Card */}
@@ -1403,9 +1412,9 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                   </div>
 
                   <p className="mt-5 pt-4 border-t border-slate-800 text-xs text-slate-400 leading-relaxed">
-                    Tip: For large videos or PDFs over 6 MB, use{' '}
-                    <span className="text-slate-200 font-medium">Share Cloud Link</span> (e.g.
-                    Google Drive 15 GB free) so database space stays available for class records.
+                    Tip: For large videos or PDFs over 6 MB, upload to{' '}
+                    <span className="text-slate-200 font-medium">Google Drive</span> (15 GB free per
+                    account) so Firestore space stays available for class records.
                   </p>
                 </div>
 
@@ -1731,7 +1740,7 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
         </div>
       )}
 
-      {/* Admin Upload to My Google Drive Modal */}
+      {/* Admin Google Drive Upload Modal */}
       {uploadOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75"
@@ -1794,7 +1803,7 @@ export function AdminPortal({ session, onLogout }: AdminPortalProps) {
                         setUploadError('');
                       }}
                     />
-                    <Upload className="w-6 h-6 mx-auto text-sky-400 mb-2" />
+                    <Upload className="w-6 h-6 mx-auto mb-2 text-sky-400" />
                     <p className="text-sm font-semibold text-white">
                       {uploadFile ? uploadFile.name : 'Choose a file to upload'}
                     </p>

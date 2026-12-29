@@ -249,7 +249,7 @@ export function GoogleDriveConnectCard({
             disabled={connecting}
             className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-60 ${subtleBtnClass}`}
           >
-            Switch
+            {connecting ? 'Switching…' : 'Switch'}
           </button>
           <button
             type="button"

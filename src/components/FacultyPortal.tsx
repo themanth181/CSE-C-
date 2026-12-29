@@ -178,6 +178,9 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
       setDriveConn(connection);
       showToast(`Connected Google Drive (${connection.account.email}).`);
     } catch (err) {
+      if (!getDriveAccessToken()) {
+        setDriveConn(null);
+      }
       setDriveError(
         err instanceof Error
           ? err.message
@@ -653,7 +656,7 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
           ))}
         </section>
 
-        {/* Faculty Personal Google Drive Connection & 15 GB Quota */}
+        {/* Personal Google Drive Storage */}
         <section className="mt-6">
           <GoogleDriveConnectCard
             theme="faculty"
@@ -665,7 +668,7 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
             onDisconnect={handleDisconnectDrive}
             onRefresh={handleRefreshDrive}
             heading="My Google Drive Storage"
-            description="Link your own Google account to store large class files (up to 100 MB each) in your Drive's CSE-C Class Files folder without using database space."
+            description="Link your Google account to store class files (up to 100 MB each) in your Drive's CSE-C Class Files folder."
           />
         </section>
 
@@ -1101,20 +1104,19 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
 
             <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
               {/* Segmented mode switcher */}
-              <div className="flex gap-1 p-1 rounded-xl bg-[#f3e7d8]">
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#f3e7d8]">
                 <button
                   type="button"
                   onClick={() => {
                     setUploadMode('drive');
                     setUploadError('');
                   }}
-                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     uploadMode === 'drive'
                       ? 'bg-[#fffdf9] text-[#7c2d12] shadow-sm'
                       : 'text-[#7c5b43]'
                   }`}
                 >
-                  <Upload className="w-3.5 h-3.5" />
                   Google Drive
                 </button>
                 <button
@@ -1123,13 +1125,12 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
                     setUploadMode('file');
                     setUploadError('');
                   }}
-                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     uploadMode === 'file'
                       ? 'bg-[#fffdf9] text-[#7c2d12] shadow-sm'
                       : 'text-[#7c5b43]'
                   }`}
                 >
-                  <FileText className="w-3.5 h-3.5" />
                   DB (≤6 MB)
                 </button>
                 <button
@@ -1138,14 +1139,14 @@ export function FacultyPortal({ session, onLogout }: FacultyPortalProps) {
                     setUploadMode('link');
                     setUploadError('');
                   }}
-                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     uploadMode === 'link'
                       ? 'bg-[#fffdf9] text-[#7c2d12] shadow-sm'
                       : 'text-[#7c5b43]'
                   }`}
                 >
                   <Link2 className="w-3.5 h-3.5" />
-                  Cloud Link
+                  Link
                 </button>
               </div>
 
